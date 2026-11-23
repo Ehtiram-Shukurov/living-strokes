@@ -7,6 +7,30 @@ Shader "Custom/LivingStroke_GPU"
         _Speed ("Playback Speed", Float) = 0.2
         _WaveDensity ("Wave Density", Float) = 1.0
         _Amplitude ("Gesture Amplitude", Float) = 1.0
+        // Delay shape along the stroke. 1 = linear. Above 1 = delay grows toward the end.
+        _DelayPower ("Delay Power", Float) = 1.0
+        // 0 = ends move at half strength. 1 = both ends stay still. 2 = no envelope.
+        // 3 = rope anchored at the stroke start. 4 = rope anchored at the stroke end.
+        // 5 = rope on a closed shape (the join stays still, the opposite side moves fully).
+        _EnvelopeMode ("Envelope Mode", Float) = 0.0
+        // 0 = flat color. 1 = soft lighting with a highlight and an edge glow.
+        _Lighting ("Lighting", Float) = 0.0
+        // Pulse: the stroke stays in place and turns as one solid object. Rotations (quaternions) over one loop.
+        _RotTex ("Rotation Texture (Float)", 2D) = "black" {}
+        _RigidMode ("Rigid Mode", Float) = 0.0
+        _Pivot ("Pivot (object space)", Vector) = (0,0,0,0)
+        // 0 = every cycle identical. Small values (about 0.15) let size and timing drift slightly between cycles.
+        _Variation ("Variation", Float) = 0.0
+        // 1 = play the movement forward, then backward (keeps a straight sweep). 0 = loop.
+        _PingPong ("Back and forth", Float) = 0.0
+        // Shake: a recorded grab-and-shake. Displacement per stroke point (x) per frame (y).
+        _ShakeTex ("Shake Texture (Float)", 2D) = "black" {}
+        _ShakeMode ("Shake Mode", Float) = 0.0
+        _ShakeNodes ("Shake Points", Float) = 32.0
+        // Rope from the grab point (envelope modes 6 and 7): where along the stroke it was held (0 to 1).
+        _GrabU ("Grab Position", Float) = 1.0
+        // 1 = the end farthest from the grab point stays still (like a rope tied at the other end).
+        _PinFar ("Pin Far End", Float) = 1.0
     }
     SubShader
     {
@@ -25,6 +49,7 @@ Shader "Custom/LivingStroke_GPU"
             {
                 float4 positionOS   : POSITION;
                 float2 uv           : TEXCOORD0;
+                float3 normalOS     : NORMAL;
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
@@ -32,6 +57,8 @@ Shader "Custom/LivingStroke_GPU"
             {
                 float4 positionHCS  : SV_POSITION;
                 float2 uv           : TEXCOORD0;
+                float3 normalWS     : TEXCOORD1;
+                float3 positionWS   : TEXCOORD2;
                 UNITY_VERTEX_INPUT_INSTANCE_ID
                 UNITY_VERTEX_OUTPUT_STEREO
             };
@@ -41,30 +68,117 @@ Shader "Custom/LivingStroke_GPU"
                 float _Speed;
                 float _WaveDensity;
                 float _Amplitude;
+                float _DelayPower;
+                float _EnvelopeMode;
+                float _Lighting;
+                float _RigidMode;
+                float4 _Pivot;
+                float _Variation;
+                float _PingPong;
+                float4 _MotionTex_TexelSize;
+                float _ShakeMode;
+                float _ShakeNodes;
+                float _GrabU;
+                float _PinFar;
             CBUFFER_END
 
             TEXTURE2D(_MotionTex);
             SAMPLER(sampler_MotionTex);
+            TEXTURE2D(_RotTex);
+            SAMPLER(sampler_RotTex);
+            TEXTURE2D(_ShakeTex);
+            SAMPLER(sampler_ShakeTex);
+
+            float3 RotateByQuat(float4 q, float3 v)
+            {
+                return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+            }
+
+            // Position in the recording (0 to 1) for loop time x. Back and forth: 0 to 1 then 1 to 0,
+            // sampled between the first and last texel so the turning points never blend start with end.
+            float LoopCoord(float x)
+            {
+                float f = frac(x);
+                if (_PingPong > 0.5)
+                {
+                    float s = 1.0 - abs(2.0 * f - 1.0);
+                    float w = max(_MotionTex_TexelSize.z, 2.0);
+                    return (s * (w - 1.0) + 0.5) / w;
+                }
+                return f;
+            }
 
             Varyings vert(Attributes IN)
             {
                 Varyings OUT;
-                
+
                 UNITY_SETUP_INSTANCE_ID(IN);
                 UNITY_TRANSFER_INSTANCE_ID(IN, OUT);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(OUT);
 
                 float timeOffset = _Time.y * _Speed;
-                float samplePoint = frac(timeOffset - (IN.uv.x * _WaveDensity));
+                // Slight drift between cycles so the loop does not look like a recording on repeat.
+                float vary = 1.0 + _Variation * sin(timeOffset * 6.2831853 * 0.37 + 1.3);
+                timeOffset += _Variation * 0.04 * sin(timeOffset * 6.2831853 * 0.23);
+                float3 animatedPos;
+                float3 normalOS = IN.normalOS;
 
-                float4 rawOffset = SAMPLE_TEXTURE2D_LOD(_MotionTex, sampler_MotionTex, float2(samplePoint, 0.5), 0);
+                if (_ShakeMode > 0.5)
+                {
+                    // Grab and shake: look up this point's recorded displacement for the current moment of the loop.
+                    float nodes = max(_ShakeNodes, 2.0);
+                    float cu = (saturate(IN.uv.x) * (nodes - 1.0) + 0.5) / nodes;
+                    float3 d = SAMPLE_TEXTURE2D_LOD(_ShakeTex, sampler_ShakeTex, float2(cu, frac(timeOffset)), 0).xyz;
+                    animatedPos = IN.positionOS.xyz + d * vary;
+                }
+                else if (_RigidMode > 0.5)
+                {
+                    // Pulse: turn the whole stroke around its own center. A zero quaternion (no texture) means no rotation.
+                    float4 q = SAMPLE_TEXTURE2D_LOD(_RotTex, sampler_RotTex, float2(LoopCoord(timeOffset), 0.5), 0);
+                    float len = length(q);
+                    q = len > 0.00001 ? q / len : float4(0, 0, 0, 1);
+                    q = normalize(lerp(float4(0, 0, 0, 1), q, vary));
+                    animatedPos = RotateByQuat(q, IN.positionOS.xyz - _Pivot.xyz) + _Pivot.xyz;
+                    normalOS = RotateByQuat(q, normalOS);
+                }
+                else
+                {
+                    float u = IN.uv.x;
+                    // Distance from the anchor. Mode 4 counts from the other end, mode 5 from the join of a closed shape.
+                    float ua;
+                    if (_EnvelopeMode > 6.5)
+                    {
+                        // Closed shape held at _GrabU: distance around the loop, 1 on the opposite side.
+                        float dd = abs(u - _GrabU);
+                        ua = saturate(min(dd, 1.0 - dd) * 2.0);
+                    }
+                    else if (_EnvelopeMode > 5.5)
+                    {
+                        // Open stroke held at _GrabU: distance to the grab point, 1 at the farther end.
+                        ua = saturate(abs(u - _GrabU) / max(max(_GrabU, 1.0 - _GrabU), 0.0001));
+                    }
+                    else
+                    {
+                        ua = _EnvelopeMode > 4.5 ? 1.0 - abs(2.0 * u - 1.0) : (_EnvelopeMode > 3.5 ? 1.0 - u : u);
+                    }
+                    float delay = pow(max(ua, 0.00001), _DelayPower) * _WaveDensity;
+                    float samplePoint = LoopCoord(timeOffset - delay);
 
-                float envelope = 0.5 + sin(IN.uv.x * 3.14159) * 0.5;
-                
-                float3 animatedPos = IN.positionOS.xyz + (rawOffset.xyz * envelope * _Amplitude);
+                    float4 rawOffset = SAMPLE_TEXTURE2D_LOD(_MotionTex, sampler_MotionTex, float2(samplePoint, 0.5), 0);
+
+                    float envelopeHalf = 0.5 + sin(u * 3.14159) * 0.5;
+                    float envelopeAnchored = sin(u * 3.14159);
+                    // Rope (3, 4, 5): zero at the anchor, growing to full at the free end.
+                    float envelope = _EnvelopeMode > 5.5 ? (_PinFar > 0.5 ? 1.0 - ua : 1.0)
+                                   : (_EnvelopeMode > 2.5 ? ua : (_EnvelopeMode > 1.5 ? 1.0 : (_EnvelopeMode > 0.5 ? envelopeAnchored : envelopeHalf)));
+
+                    animatedPos = IN.positionOS.xyz + (rawOffset.xyz * envelope * _Amplitude * vary);
+                }
 
                 OUT.positionHCS = TransformObjectToHClip(animatedPos);
+                OUT.positionWS = TransformObjectToWorld(animatedPos);
                 OUT.uv = IN.uv;
+                OUT.normalWS = TransformObjectToWorldNormal(normalOS);
                 return OUT;
             }
 
@@ -72,7 +186,23 @@ Shader "Custom/LivingStroke_GPU"
             {
                 UNITY_SETUP_INSTANCE_ID(IN);
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(IN);
-                return _BaseColor;
+                half4 col = _BaseColor;
+                if (_Lighting > 0.5)
+                {
+                    float3 n = normalize(IN.normalWS);
+                    float3 l = normalize(_MainLightPosition.xyz);
+                    float3 v = normalize(_WorldSpaceCameraPos.xyz - IN.positionWS);
+                    // Soft wrap-around diffuse, so the dark side is never black.
+                    float wrap = saturate(dot(n, l) * 0.5 + 0.5);
+                    // Small highlight, like wet paint.
+                    float3 h = normalize(l + v);
+                    float spec = pow(saturate(dot(n, h)), 40.0) * 0.35;
+                    // Edge glow, so strokes stand out against the room in passthrough.
+                    float rim = pow(1.0 - saturate(abs(dot(n, v))), 3.0) * 0.45;
+                    float3 c = col.rgb * (0.55 + 0.6 * wrap) + col.rgb * rim + spec;
+                    col.rgb = (half3)c;
+                }
+                return col;
             }
             ENDHLSL
         }

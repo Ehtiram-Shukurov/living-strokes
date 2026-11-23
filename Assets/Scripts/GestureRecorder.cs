@@ -1,304 +1,505 @@
-﻿using System.Collections;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.XR;
 using TMPro;
 
+// Runs the steps after a stroke is drawn:
+//   1. Animate it?   Trigger = yes, Grip = leave it still, B = delete it
+//   2. Record        hold the trigger and move your hand, let go to stop
+//   3. Style         thumbstick left/right = style, thumbstick up/down = faster/slower, Trigger = save, Grip = record again
+// The same buttons mean the same thing everywhere: Trigger = yes, Grip = no or back, thumbstick = choose or adjust, B = undo.
 public class GestureRecorder : MonoBehaviour
 {
-    public float recordDuration = 3f;
+    [Tooltip("Longest recording in seconds. You stop earlier by letting go of the trigger.")]
+    public float recordDuration = 8f;
+    [Tooltip("Shortest recording in seconds. Anything shorter is treated as a mistake.")]
+    public float minRecordSeconds = 0.4f;
+    [Tooltip("Old text on the left hand panel. Kept only so existing scenes still load. Hidden while the guide panel is on.")]
     public TMP_Text countdownText;
     public bool IsRecording { get; private set; }
 
+    [Header("Instructions")]
+    public bool useGuidePanel = true;
+    public bool hideLegacyText = true;
+    public GuidePanel guide;
+
+    [Header("Gesture capture")]
+    [Tooltip("Hand to record. Empty = the brush transform of VRDrawing. If it is not active, the tracked right hand is used.")]
+    public Transform handTransform;
+    [Tooltip("Number of evenly timed samples kept from each recording.")]
+    [Min(16)] public int gestureSamples = 120;
+
+    [Header("Stroke motion (tune on the headset)")]
+    [Tooltip("Rope: cycles of delay from the still end to the free end. Higher = the movement takes longer to travel down the stroke.")]
+    public float ropeDelay = 0.2f;
+    [Tooltip("Rope: on = the end where you started drawing stays still. Closed shapes always keep the join still.")]
+    public bool ropeAnchorAtStart = true;
+    [Tooltip("Pulse: 1 = the front of the stroke moves about as far as your hand did.")]
+    public float pulseTiltGain = 1f;
+    [Tooltip("Pulse: 1 = the stroke turns as much as you twisted your wrist. 0 = ignore wrist twist.")]
+    public float pulseTwistGain = 1f;
+    [Tooltip("Wave: meters of stroke per full copy of the movement.")]
+    public float waveWavelength = 0.5f;
+    [Tooltip("Wave: off = stroke ends move at half strength. On = ends stay still.")]
+    public bool anchoredEnds = false;
+    [Tooltip("Simple lighting so strokes look solid. Off = flat color.")]
+    public bool lighting = true;
+    [Tooltip("On = the stroke moves by the real distance your hand moved and one loop lasts as long as your recording.")]
+    public bool faithfulReplay = true;
+    [Tooltip("1 = real size. Below 1 shrinks the movement, above 1 exaggerates it.")]
+    public float scaleGain = 1f;
+    [Tooltip("Only used when Faithful Replay is off.")]
+    public float amplitude = 0.1f;
+    [Tooltip("0 = every loop identical. About 0.15 = slight drift in size and timing so it does not look like a recording on repeat. Use 0 for measurements.")]
+    [Range(0f, 0.5f)] public float loopVariation = 0.15f;
+    [Tooltip("Auto = back and forth for a sweep (hand ended far from where it started), loop otherwise.")]
+    public LoopShape loopShape = LoopShape.Auto;
+    [Header("Recording trail")]
+    [Tooltip("Show a thin line where the controller has been while you record, so you can see the movement you are making.")]
+    public bool showTrail = true;
+    public Color trailColor = new Color(1f, 1f, 1f, 1f);
+    [Range(0.001f, 0.01f)] public float trailWidth = 0.003f;
+    [Tooltip("Save each recorded gesture and the stroke motion it makes to CSV (for the fidelity test).")]
+    public bool exportTakes = false;
+    public string exportLabel = "take";
+
+    // For automated tests only (see GestureRecorderSelfTest). Normal play never sets these.
+    public static bool DebugInput;
+    public static int DebugButtons;          // 1 trigger, 2 grip, 4 A, 8 B, 16 stick left, 32 stick right, 64 stick up, 128 stick down
+    public static Vector3 DebugHandPosition;
+    public static Quaternion DebugHandRotation = Quaternion.identity;
+
+    [System.Flags]
+    enum Btn { None = 0, Trigger = 1, Grip = 2, A = 4, B = 8, Left = 16, Right = 32, Up = 64, Down = 128 }
+
     InputDevice rightController;
     List<Vector3> recordedPositions;
-    bool waveMode = true;
-    bool aborChoice;
+    List<Quaternion> recordedRotations;
+    float recordedSeconds;
+    StrokeMotionMode motionMode = StrokeMotionMode.Rope;
+    GameObject currentStroke;
+    Btn pressed;
+
+    bool Aborted { get { return currentStroke == null; } }
+
+    GuidePanel G
+    {
+        get
+        {
+            if (!useGuidePanel) return null;
+            if (guide == null) guide = GuidePanel.Create();
+            return guide;
+        }
+    }
+
+    void ApplyStrokeSettings()
+    {
+        GesturePlayback.RopeDelay = ropeDelay;
+        GesturePlayback.RopeAnchorAtStart = ropeAnchorAtStart;
+        GesturePlayback.TiltGain = pulseTiltGain;
+        GesturePlayback.TwistGain = pulseTwistGain;
+        GesturePlayback.WaveWavelength = waveWavelength;
+        GesturePlayback.AnchoredEnds = anchoredEnds;
+        GesturePlayback.Lighting = lighting;
+        GesturePlayback.Amplitude = amplitude;
+        GesturePlayback.FaithfulScale = faithfulReplay;
+        GesturePlayback.ScaleGain = scaleGain;
+        GesturePlayback.UseRecordedTime = faithfulReplay;
+        GesturePlayback.Variation = loopVariation;
+        GesturePlayback.LoopMode = loopShape;
+        GesturePlayback.ExportOnInit = exportTakes;
+        GesturePlayback.ExportLabel = exportLabel;
+    }
 
     void Start()
     {
         rightController = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
-        if (countdownText != null)
+
+        if (handTransform == null)
+        {
+            var drawing = GetComponent<VRDrawing>();
+            if (drawing != null) handTransform = drawing.brushTransform;
+        }
+
+        if (useGuidePanel)
+        {
+            if (hideLegacyText && countdownText != null)
+            {
+                var legacyCanvas = countdownText.GetComponentInParent<Canvas>();
+                if (legacyCanvas != null) legacyCanvas.gameObject.SetActive(false);
+            }
+        }
+        else if (countdownText != null)
+        {
             countdownText.text = "Draw with right trigger";
+        }
     }
 
-    void Haptic(float amplitude, float duration)
+    // ---------- small helpers ----------
+
+    void EnsureController()
     {
-        rightController.SendHapticImpulse(0, amplitude, duration);
+        if (!rightController.isValid)
+            rightController = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
     }
+
+    void Haptic(float strength, float duration)
+    {
+        if (DebugInput) return;
+        EnsureController();
+        rightController.SendHapticImpulse(0, strength, duration);
+    }
+
+    IEnumerator DoubleHaptic()
+    {
+        Haptic(0.8f, 0.08f);
+        yield return new WaitForSeconds(0.1f);
+        Haptic(0.8f, 0.08f);
+    }
+
+    void Say(string step, string title, string body, params GuideHint[] hints)
+    {
+        var g = G;
+        if (g != null)
+        {
+            g.Show(step, title, body, hints);
+            return;
+        }
+        if (countdownText == null) return;
+        string line = title + "\n" + body;
+        foreach (var h in hints) line += "\n" + h.key + ": " + h.label;
+        countdownText.text = line;
+    }
+
+    void Toast(string message)
+    {
+        var g = G;
+        if (g != null) g.Toast(message);
+    }
+
+    float TriggerValue()
+    {
+        if (DebugInput) return (DebugButtons & 1) != 0 ? 1f : 0f;
+        EnsureController();
+        rightController.TryGetFeatureValue(CommonUsages.trigger, out float t);
+        return t;
+    }
+
+    Btn ReadButtons()
+    {
+        if (DebugInput) return (Btn)DebugButtons;
+        EnsureController();
+        rightController.TryGetFeatureValue(CommonUsages.trigger, out float t);
+        rightController.TryGetFeatureValue(CommonUsages.grip, out float gr);
+        rightController.TryGetFeatureValue(CommonUsages.primaryButton, out bool a);
+        rightController.TryGetFeatureValue(CommonUsages.secondaryButton, out bool b);
+        rightController.TryGetFeatureValue(CommonUsages.primary2DAxis, out Vector2 stick);
+        Btn r = Btn.None;
+        if (t > 0.8f) r |= Btn.Trigger;
+        if (gr > 0.8f) r |= Btn.Grip;
+        if (a) r |= Btn.A;
+        if (b) r |= Btn.B;
+        if (stick.x < -0.7f) r |= Btn.Left;
+        if (stick.x > 0.7f) r |= Btn.Right;
+        if (stick.y > 0.7f) r |= Btn.Up;
+        if (stick.y < -0.7f) r |= Btn.Down;
+        return r;
+    }
+
+    bool AnyHeld()
+    {
+        if (DebugInput) return DebugButtons != 0;
+        EnsureController();
+        rightController.TryGetFeatureValue(CommonUsages.trigger, out float t);
+        rightController.TryGetFeatureValue(CommonUsages.grip, out float gr);
+        rightController.TryGetFeatureValue(CommonUsages.primaryButton, out bool a);
+        rightController.TryGetFeatureValue(CommonUsages.secondaryButton, out bool b);
+        rightController.TryGetFeatureValue(CommonUsages.primary2DAxis, out Vector2 stick);
+        return t > 0.15f || gr > 0.15f || a || b || stick.magnitude > 0.35f;
+    }
+
+    IEnumerator WaitReleased()
+    {
+        while (AnyHeld())
+        {
+            if (Aborted) yield break;
+            yield return null;
+        }
+    }
+
+    // Waits until every button is released, then for one of the allowed inputs. The result is in 'pressed'.
+    IEnumerator WaitFor(Btn allowed)
+    {
+        yield return WaitReleased();
+        yield return new WaitForSeconds(0.08f);
+        while (true)
+        {
+            if (Aborted) yield break;
+            Btn p = ReadButtons() & allowed;
+            if (p != Btn.None)
+            {
+                Btn[] order = { Btn.Trigger, Btn.Left, Btn.Right, Btn.Up, Btn.Down, Btn.B, Btn.A, Btn.Grip };
+                foreach (var o in order)
+                    if ((p & o) != 0) { pressed = o; break; }
+                break;
+            }
+            yield return null;
+        }
+        Haptic(0.3f, 0.05f);
+    }
+
+    bool TryReadHand(out Vector3 position, out Quaternion rotation)
+    {
+        if (DebugInput)
+        {
+            position = DebugHandPosition;
+            rotation = DebugHandRotation;
+            return true;
+        }
+        if (handTransform != null && handTransform.gameObject.activeInHierarchy)
+        {
+            position = handTransform.position;
+            rotation = handTransform.rotation;
+            return StrokeInfo.Finite(position);
+        }
+        var rightHand = UnityEngine.InputSystem.XR.XRController.rightHand;
+        if (rightHand != null)
+        {
+            position = rightHand.devicePosition.ReadValue();
+            rotation = rightHand.deviceRotation.ReadValue();
+            return StrokeInfo.Finite(position);
+        }
+        position = Vector3.zero;
+        rotation = Quaternion.identity;
+        return false;
+    }
+
+    // ---------- the workflow ----------
 
     public void StartRecording(GameObject stroke)
     {
-        StartCoroutine(ConfirmThenRecord(stroke));
+        StartCoroutine(Run(stroke));
     }
 
-    IEnumerator ConfirmThenRecord(GameObject stroke)
+    void Finish()
+    {
+        IsRecording = false;
+        currentStroke = null;
+        var drawing = GetComponent<VRDrawing>();
+        if (drawing != null) drawing.RefreshGuide();
+        else if (countdownText != null) countdownText.text = "Draw with right trigger";
+    }
+
+    IEnumerator Run(GameObject stroke)
     {
         IsRecording = true;
-
-        if (countdownText != null)
-            countdownText.text = "Keep this stroke?\n+ Trigger   x Grip";
-
-        while (true)
-        {
-            if (!rightController.isValid)
-                rightController = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
-
-            rightController.TryGetFeatureValue(CommonUsages.trigger, out float trigger);
-            rightController.TryGetFeatureValue(CommonUsages.grip, out float grip);
-
-            if (trigger > 0.8f)
-            {
-                Haptic(0.4f, 0.3f);
-                break;
-            }
-            if (grip > 0.8f)
-            {
-                Haptic(0.8f, 0.08f);
-                yield return new WaitForSeconds(0.1f);
-                Haptic(0.8f, 0.08f);
-                Destroy(stroke);
-                IsRecording = false;
-                if (countdownText != null)
-                    countdownText.text = "Draw with right trigger";
-                yield break;
-            }
-            yield return null;
-        }
-
-        yield return new WaitForSeconds(0.3f);
-
-        yield return StartCoroutine(SelectMode());
+        currentStroke = stroke;
 
         var renderers = stroke.GetComponentsInChildren<MeshRenderer>();
-        Material[] originalMats = new Material[renderers.Length];
+        var originalMats = new Material[renderers.Length];
         for (int i = 0; i < renderers.Length; i++)
             originalMats[i] = renderers[i].material;
 
-        bool shapeAccepted = false;
-        while (!shapeAccepted)
+        GesturePlayback playback = null;
+        bool done = false;
+        while (!done && !Aborted)
         {
-            yield return StartCoroutine(RecordGesture("Shape"));
-
-            var playback = stroke.AddComponent<GesturePlayback>();
-            playback.Init(recordedPositions, waveMode);
-
-            if (countdownText != null)
-                countdownText.text = "Keep this shape?\n+ Trigger   x Grip";
-
-            yield return new WaitForSeconds(0.3f);
-            yield return StartCoroutine(WaitForTriggerRelease());
-
-            while (true)
+            // Step 1: animate it, keep it still, or delete it.
+            Say("STEP 1 OF 3", "Animate this stroke?",
+                "Give it a movement with your hand, or keep it as a still drawing.",
+                GuideHint.Trigger("Animate"), GuideHint.Grip("Keep still"), GuideHint.B("Delete"));
+            yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.B);
+            if (Aborted) break;
+            if (pressed == Btn.Grip)
             {
-                rightController.TryGetFeatureValue(CommonUsages.trigger, out float trigger);
-                rightController.TryGetFeatureValue(CommonUsages.grip, out float grip);
-
-                if (trigger > 0.8f)
-                {
-                    Haptic(0.4f, 0.3f);
-                    shapeAccepted = true;
-                    break;
-                }
-                if (grip > 0.8f)
-                {
-                    Haptic(0.8f, 0.08f);
-                    yield return new WaitForSeconds(0.1f);
-                    Haptic(0.8f, 0.08f);
-                    Destroy(playback);
-                    for (int i = 0; i < renderers.Length; i++)
-                        renderers[i].material = originalMats[i];
-                    yield return StartCoroutine(SelectMode());
-                    break;
-                }
-                yield return null;
-            }
-            yield return new WaitForSeconds(0.3f);
-        }
-
-        var gesturePlayback = stroke.GetComponent<GesturePlayback>();
-
-        if (countdownText != null)
-            countdownText.text = "Add rhythm layer?\nA: Yes   B: Skip";
-
-        yield return StartCoroutine(WaitForAorB());
-        if (aborChoice)
-        {
-            bool speedAccepted = false;
-            while (!speedAccepted)
-            {
-                yield return StartCoroutine(RecordGesture("Rhythm"));
-
-                float speed = ExtractSpeed(recordedPositions);
-                gesturePlayback.SetSpeed(speed);
-
-                if (countdownText != null)
-                    countdownText.text = "Keep this rhythm?\n+ Trigger   x Grip";
-
-                yield return new WaitForSeconds(0.3f);
-                yield return StartCoroutine(WaitForTriggerRelease());
-
-                while (true)
-                {
-                    rightController.TryGetFeatureValue(CommonUsages.trigger, out float trigger);
-                    rightController.TryGetFeatureValue(CommonUsages.grip, out float grip);
-
-                    if (trigger > 0.8f)
-                    {
-                        Haptic(0.4f, 0.3f);
-                        speedAccepted = true;
-                        break;
-                    }
-                    if (grip > 0.8f)
-                    {
-                        Haptic(0.8f, 0.08f);
-                        yield return new WaitForSeconds(0.1f);
-                        Haptic(0.8f, 0.08f);
-                        gesturePlayback.SetSpeed(0.2f);
-                        break;
-                    }
-                    yield return null;
-                }
-                yield return new WaitForSeconds(0.3f);
-            }
-        }
-
-        if (countdownText != null)
-            countdownText.text = "Looking good!\n+ Trigger to finish   x Grip to restart";
-
-        yield return StartCoroutine(WaitForTriggerRelease());
-
-        while (true)
-        {
-            rightController.TryGetFeatureValue(CommonUsages.trigger, out float trigger);
-            rightController.TryGetFeatureValue(CommonUsages.grip, out float grip);
-
-            if (trigger > 0.8f)
-            {
-                Haptic(0.4f, 0.5f);
+                Toast("Kept as a still drawing");
                 break;
             }
-            if (grip > 0.8f)
+            if (pressed == Btn.B)
             {
-                Haptic(0.8f, 0.08f);
-                yield return new WaitForSeconds(0.1f);
-                Haptic(0.8f, 0.08f);
-                Destroy(gesturePlayback);
-                for (int i = 0; i < renderers.Length; i++)
-                    renderers[i].material = originalMats[i];
-                yield return StartCoroutine(ConfirmThenRecord(stroke));
-                yield break;
-            }
-            yield return null;
-        }
-
-        yield return StartCoroutine(WaitForTriggerRelease());
-
-        IsRecording = false;
-        if (countdownText != null)
-            countdownText.text = "Draw with right trigger";
-    }
-
-    IEnumerator WaitForTriggerRelease()
-    {
-        while (true)
-        {
-            rightController.TryGetFeatureValue(CommonUsages.trigger, out float trigger);
-            if (trigger < 0.1f) break;
-            yield return null;
-        }
-    }
-
-    IEnumerator SelectMode()
-    {
-        if (countdownText != null)
-            countdownText.text = "Animation style:\nA: Wave — travels end to end\nB: Pulse — moves all at once";
-
-        while (true)
-        {
-            rightController.TryGetFeatureValue(CommonUsages.primaryButton, out bool aPressed);
-            rightController.TryGetFeatureValue(CommonUsages.secondaryButton, out bool bPressed);
-
-            if (aPressed) { waveMode = true; break; }
-            if (bPressed) { waveMode = false; break; }
-            yield return null;
-        }
-        yield return new WaitForSeconds(0.2f);
-    }
-
-    IEnumerator WaitForAorB()
-    {
-        while (true)
-        {
-            rightController.TryGetFeatureValue(CommonUsages.primaryButton, out bool aPressed);
-            rightController.TryGetFeatureValue(CommonUsages.secondaryButton, out bool bPressed);
-
-            if (aPressed) { aborChoice = true; break; }
-            if (bPressed) { aborChoice = false; break; }
-            yield return null;
-        }
-        yield return new WaitForSeconds(0.2f);
-    }
-
-    IEnumerator RecordGesture(string prompt)
-    {
-        string description = prompt == "Rhythm" ? "Move fast or slow — sets the animation pace" :
-                            "Move your hand freely — this shapes the animation";
-
-        if (countdownText != null)
-            countdownText.text = prompt + " Gesture\n" + description + "\nGet ready...";
-        yield return new WaitForSeconds(1f);
-
-        Haptic(0.8f, 0.1f);
-
-        recordedPositions = new List<Vector3>();
-        float elapsed = 0f;
-
-        var rightHand = UnityEngine.InputSystem.XR.XRController.rightHand;
-
-        GameObject trailObj = new GameObject("GestureTrail");
-        TrailRenderer trail = trailObj.AddComponent<TrailRenderer>();
-        trail.time = recordDuration;
-        trail.startWidth = 0.008f;
-        trail.endWidth = 0.002f;
-        trail.minVertexDistance = 0.001f;
-
-        Material trailMat = new Material(Shader.Find("Sprites/Default"));
-        trailMat.color = prompt.Contains("Rhythm") ? Color.yellow : Color.cyan;
-        trail.material = trailMat;
-
-        while (elapsed < recordDuration)
-        {
-            if (rightHand != null)
-            {
-                Vector3 currentPos = rightHand.devicePosition.ReadValue();
-                recordedPositions.Add(currentPos);
-                trailObj.transform.position = currentPos;
+                yield return DoubleHaptic();
+                Destroy(stroke);
+                currentStroke = null;
+                Toast("Stroke deleted");
+                break;
             }
 
-            if (countdownText != null)
-            {
-                float remaining = recordDuration - elapsed;
-                countdownText.text = "Recording " + prompt.ToLower() + "...  " + Mathf.CeilToInt(remaining) + "s\n" + description;
-            }
+            // Step 2: record. Back (grip) returns to step 1.
+            yield return RecordHold();
+            if (Aborted) break;
+            if (recordedPositions == null) continue;
 
-            elapsed += Time.deltaTime;
-            yield return null;
+            playback = stroke.GetComponent<GesturePlayback>();
+            if (playback == null) playback = stroke.AddComponent<GesturePlayback>();
+            ApplyStrokeSettings();
+            playback.Init(recordedPositions, motionMode, recordedSeconds, recordedRotations, recordedPositions[0]);
+
+            // Step 3: choose the style and speed, then save or record again.
+            while (!Aborted)
+            {
+                Say("STEP 3 OF 3", "Style: " + GesturePlayback.ModeTitle(motionMode),
+                    GesturePlayback.ModeDescription(motionMode) + "\nOne loop every " + (1f / Mathf.Max(playback.Speed, 0.001f)).ToString("0.0") + " s.",
+                    GuideHint.StickLR("Style"), GuideHint.StickUD("Speed"), GuideHint.Trigger("Save"), GuideHint.Grip("Record again"));
+                yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.Left | Btn.Right | Btn.Up | Btn.Down);
+                if (Aborted) break;
+                if (pressed == Btn.Left || pressed == Btn.Right)
+                {
+                    motionMode = pressed == Btn.Right ? GesturePlayback.NextMode(motionMode) : GesturePlayback.PreviousMode(motionMode);
+                    playback.SetMode(motionMode);
+                }
+                else if (pressed == Btn.Up || pressed == Btn.Down)
+                {
+                    float s = playback.Speed * (pressed == Btn.Up ? 1.25f : 0.8f);
+                    playback.SetSpeed(Mathf.Clamp(s, 0.05f, 2f));
+                }
+                else if (pressed == Btn.Grip)
+                {
+                    // Stop the old movement so only the new one is visible while recording again.
+                    playback.PauseMotion();
+                    yield return RecordHold();
+                    if (Aborted) break;
+                    if (recordedPositions != null)
+                    {
+                        ApplyStrokeSettings();
+                        playback.Init(recordedPositions, motionMode, recordedSeconds, recordedRotations, recordedPositions[0]);
+                    }
+                    else playback.ResumeMotion();   // went back: keep the previous movement
+                }
+                else
+                {
+                    Haptic(0.4f, 0.4f);
+                    Toast("Saved. Draw your next stroke.");
+                    done = true;
+                    break;
+                }
+            }
         }
 
-        Haptic(0.6f, 0.08f);
-        yield return new WaitForSeconds(0.15f);
-        Haptic(0.6f, 0.08f);
-
-        Destroy(trailObj);
+        // Wait until all buttons are released so a held trigger does not start a new stroke right away.
+        while (AnyHeld()) yield return null;
+        Finish();
     }
 
-    float ExtractSpeed(List<Vector3> positions)
+    // Step 2: record the movement. Hold the trigger with the controller where you want to hold the stroke, move, let go.
+    // The point of the stroke nearest the hand at the start becomes the grab point for Rope (that part moves exactly
+    // like the hand). The stroke stays still while recording so you only see your own movement.
+    // Sets recordedPositions and recordedRotations; recordedPositions is null if the user went back.
+    IEnumerator RecordHold()
     {
-        float totalDistance = 0f;
-        for (int i = 1; i < positions.Count; i++)
-            totalDistance += Vector3.Distance(positions[i], positions[i - 1]);
-        float speed = totalDistance / recordDuration;
-        return Mathf.Clamp(speed * 0.5f, 0.05f, 0.8f);
+        recordedPositions = null;
+        recordedRotations = null;
+        while (!Aborted)
+        {
+            Say("STEP 2 OF 3", "Hold the trigger and move",
+                "Put your controller where you want to hold the stroke, hold the trigger and move the way it should move. Let go to finish.",
+                GuideHint.Trigger("Hold and move"), GuideHint.Grip("Back"));
+            yield return WaitFor(Btn.Trigger | Btn.Grip);
+            if (Aborted || pressed == Btn.Grip) yield break;
+
+            var rawPos = new List<Vector3>();
+            var rawRot = new List<Quaternion>();
+            var rawTimes = new List<float>();
+            float elapsed = 0f;
+            var trail = showTrail ? new RecordingTrail(currentStroke, trailColor, trailWidth) : null;
+
+            while (TriggerValue() > 0.3f && elapsed < recordDuration)
+            {
+                if (Aborted) { if (trail != null) trail.Destroy(); yield break; }
+                if (TryReadHand(out Vector3 p, out Quaternion q))
+                {
+                    rawPos.Add(p);
+                    rawRot.Add(q);
+                    rawTimes.Add(elapsed);
+                    if (trail != null) trail.Add(p);
+                }
+                var g = G;
+                if (g != null)
+                    g.ShowRecording("STEP 2 OF 3", "Recording", "Move your hand. Let go of the trigger to finish.",
+                        elapsed / recordDuration, recordDuration - elapsed);
+                elapsed += Time.deltaTime;
+                yield return null;
+            }
+            Haptic(0.6f, 0.08f);
+            if (trail != null) trail.Destroy();
+
+            if (elapsed < minRecordSeconds || rawPos.Count < 4)
+            {
+                Toast("Too short. Hold the trigger while you move.");
+                continue;
+            }
+
+            recordedSeconds = elapsed;
+            Resample(rawPos, rawRot, rawTimes, gestureSamples, out recordedPositions, out recordedRotations);
+            yield break;
+        }
+    }
+
+    // Turns samples taken at uneven frame times into evenly spaced samples, so the result does not depend on frame rate.
+    static void Resample(List<Vector3> points, List<Quaternion> rots, List<float> times, int count,
+                         out List<Vector3> outPoints, out List<Quaternion> outRots)
+    {
+        outPoints = new List<Vector3>(count);
+        outRots = new List<Quaternion>(count);
+        float total = times[times.Count - 1];
+        if (total <= 0f)
+        {
+            outPoints.AddRange(points);
+            outRots.AddRange(rots);
+            return;
+        }
+        int seg = 0;
+        for (int k = 0; k < count; k++)
+        {
+            float t = total * k / (count - 1);
+            while (seg < times.Count - 2 && times[seg + 1] < t) seg++;
+            float t0 = times[seg], t1 = times[seg + 1];
+            float f = t1 > t0 ? Mathf.Clamp01((t - t0) / (t1 - t0)) : 0f;
+            outPoints.Add(Vector3.Lerp(points[seg], points[seg + 1], f));
+            outRots.Add(Quaternion.Slerp(rots[seg], rots[seg + 1], f));
+        }
+    }
+}
+
+// Thin line along the controller path while recording. Built with the same tube builder and stroke shader as the brush,
+// unlit and without motion, so it renders on the headset without extra shaders. Removed when recording ends.
+class RecordingTrail
+{
+    readonly GameObject go;
+    readonly Mesh mesh;
+    readonly StrokeMeshBuilder builder = new StrokeMeshBuilder { sides = 6, smoothing = 0.3f, minSpacing = 0.004f, taperLength = 0.02f };
+    readonly float width;
+
+    public RecordingTrail(GameObject stroke, Color color, float width)
+    {
+        this.width = width;
+        go = new GameObject("RecordingTrail", typeof(MeshFilter), typeof(MeshRenderer));
+        mesh = new Mesh { name = "RecordingTrail" };
+        mesh.MarkDynamic();
+        go.GetComponent<MeshFilter>().sharedMesh = mesh;
+        var source = stroke != null ? stroke.GetComponentInChildren<MeshRenderer>() : null;
+        if (source != null)
+        {
+            var mat = new Material(source.sharedMaterial);
+            mat.SetColor("_BaseColor", color);
+            mat.SetFloat("_Lighting", 0f);
+            mat.SetFloat("_Amplitude", 0f);
+            mat.SetFloat("_RigidMode", 0f);
+            mat.SetFloat("_ShakeMode", 0f);
+            go.GetComponent<MeshRenderer>().sharedMaterial = mat;
+        }
+    }
+
+    public void Add(Vector3 worldPoint)
+    {
+        if (!StrokeInfo.Finite(worldPoint)) return;
+        if (builder.AddSample(worldPoint, Vector3.up, width) && builder.Count >= 2)
+            builder.Build(mesh);
+    }
+
+    public void Destroy()
+    {
+        if (go != null) Object.Destroy(go);
+        if (mesh != null) Object.Destroy(mesh);
     }
 }

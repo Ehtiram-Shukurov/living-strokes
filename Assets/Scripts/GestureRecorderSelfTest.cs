@@ -1,0 +1,221 @@
+using System.Collections;
+using UnityEngine;
+
+// Automated check of the stroke workflow without a headset. Not used in normal play.
+// Add to a GameObject in Play mode with the recorder and material assigned. It presses fake buttons, moves a fake hand
+// and logs "[SelfTest] ..." lines to the Console, ending with PASS or FAIL. 'failures' holds the count.
+public class GestureRecorderSelfTest : MonoBehaviour
+{
+    public GestureRecorder recorder;
+    public Material material;
+    public int failures;
+    public bool finished;
+
+    const int Trigger = 1, Grip = 2, A = 4, B = 8, Left = 16, Right = 32, Up = 64, Down = 128;
+
+    void Check(bool ok, string what)
+    {
+        if (!ok) failures++;
+        Debug.Log("[SelfTest] " + (ok ? "ok   " : "FAIL ") + what);
+    }
+
+    string Title { get { return GuidePanel.Instance != null ? GuidePanel.Instance.CurrentTitle : "(no panel)"; } }
+
+    IEnumerator Press(int mask)
+    {
+        yield return new WaitForSeconds(0.4f);
+        GestureRecorder.DebugButtons = mask;
+        yield return new WaitForSeconds(0.25f);
+        GestureRecorder.DebugButtons = 0;
+    }
+
+    // Hold the trigger for a while, as if recording a movement.
+    IEnumerator HoldTrigger(float seconds)
+    {
+        yield return new WaitForSeconds(0.4f);
+        GestureRecorder.DebugButtons = Trigger;
+        yield return new WaitForSeconds(seconds);
+        GestureRecorder.DebugButtons = 0;
+    }
+
+    IEnumerator WaitTitle(string contains, float timeout = 10f)
+    {
+        float t = 0f;
+        while (t < timeout && !Title.Contains(contains)) { t += Time.unscaledDeltaTime; yield return null; }
+        Check(Title.Contains(contains), "screen shows '" + contains + "' (is '" + Title + "')");
+    }
+
+    bool sweep;   // true = the fake hand moves in a straight line instead of circles
+    float sweepStart, handTime;
+
+    IEnumerator MoveHand()
+    {
+        float t = 0f;
+        while (true)
+        {
+            t += Time.deltaTime;
+            handTime = t;
+            GestureRecorder.DebugHandPosition = sweep
+                ? new Vector3(-0.3f + Mathf.Min((t - sweepStart) * 0.25f, 0.6f), 1.4f, 1f)
+                : new Vector3(Mathf.Cos(t * 3f) * 0.15f, 1.4f + Mathf.Sin(t * 3f) * 0.12f, 1f);
+            GestureRecorder.DebugHandRotation = Quaternion.Euler(0f, 0f, Mathf.Sin(t * 2f) * 30f);
+            yield return null;
+        }
+    }
+
+    float Mat(GameObject stroke, string prop)
+    {
+        return stroke.GetComponentInChildren<MeshRenderer>().material.GetFloat(prop);
+    }
+
+    IEnumerator Start()
+    {
+        float oldMax = recorder.recordDuration;
+        recorder.recordDuration = 3f;
+        GestureRecorder.DebugInput = true;
+        GestureRecorder.DebugButtons = 0;
+        StartCoroutine(MoveHand());
+
+        var mat = StrokeFactory.ResolveMaterial(material);
+
+        // ---- Stroke 1: animate, try every style, change speed, record again, save ----
+        var stroke = StrokeFactory.Build("SelfTestStroke", mat, 80, 0.4f, 0.01f, null, new Vector3(0f, 1.4f, 1.5f));
+        recorder.StartRecording(stroke);
+        yield return WaitTitle("Animate this stroke");
+        Check(recorder.IsRecording, "recorder is busy after a stroke is drawn");
+
+        yield return Press(Trigger);                       // animate
+        yield return WaitTitle("Hold the trigger and move");
+
+        // Recording: the stroke stays still so the user sees only their own hand.
+        var mf = stroke.GetComponentInChildren<MeshFilter>();
+        StartCoroutine(HoldTrigger(1.0f));
+        yield return new WaitForSeconds(0.6f);
+        Check(Title.Contains("Recording"), "screen shows Recording while the trigger is held");
+        var trailGo = GameObject.Find("RecordingTrail");
+        Check(trailGo != null && trailGo.GetComponent<MeshFilter>().sharedMesh.vertexCount > 0, "the controller trail is drawn while recording");
+        yield return WaitTitle("Style: Rope", 6f);
+        yield return null;                                 // Destroy happens at the end of the frame
+        Check(GameObject.Find("RecordingTrail") == null, "the trail is removed after recording");
+
+        var pb = stroke.GetComponent<GesturePlayback>();
+        Check(pb != null, "stroke has GesturePlayback");
+        if (pb != null)
+        {
+            Check(pb.Offsets != null && pb.Offsets.Length == recorder.gestureSamples, "gesture resampled to " + recorder.gestureSamples + " samples");
+            Check(pb.RecordedDuration > 0.7f && pb.RecordedDuration < 1.6f, "recording length follows how long the trigger was held (" + pb.RecordedDuration.ToString("0.00") + " s)");
+            float cycle = (pb.PingPong ? 2f : 1f) * pb.RecordedDuration;
+            Check(Mathf.Abs(pb.GestureSpeed - 1f / cycle) < 0.001f, "plays at the real speed (" + (pb.PingPong ? "back and forth" : "loop") + ")");
+            Check(pb.EnvelopeFor(StrokeMotionMode.Rope) == 3 && Mathf.Approximately(Mat(stroke, "_EnvelopeMode"), 3f), "Rope keeps the start of the stroke still (envelope 3)");
+            float atFree = 0f, atAnchor = 0f;
+            for (int k = 0; k < 20; k++)
+            {
+                atFree = Mathf.Max(atFree, pb.MotionAt(StrokeMotionMode.Rope, 1f, k / 20f).magnitude);
+                atAnchor = Mathf.Max(atAnchor, pb.MotionAt(StrokeMotionMode.Rope, 0f, k / 20f).magnitude);
+            }
+            Check(atFree > 0.02f, "the free end moves like the hand (" + atFree.ToString("0.000") + " m)");
+            Check(atAnchor < 0.002f, "the anchored end stays still (" + atAnchor.ToString("0.000") + " m)");
+        }
+
+        yield return Press(Right);                         // Rope -> Pulse
+        yield return WaitTitle("Style: Pulse");
+        if (pb != null)
+        {
+            Check(Mathf.Approximately(Mat(stroke, "_RigidMode"), 1f), "Pulse turns the stroke in place (rigid mode on)");
+            Check(pb.Rotations != null && pb.Rotations.Length == pb.Offsets.Length, "Pulse has one rotation per sample");
+            float maxAngle = 0f;
+            foreach (var q in pb.Rotations) maxAngle = Mathf.Max(maxAngle, Quaternion.Angle(Quaternion.identity, q));
+            Check(maxAngle > 2f && maxAngle <= 90f, "Pulse rotations are visible but bounded (max " + maxAngle.ToString("0.0") + " deg)");
+            Vector3 movedCenter = pb.MotionAt(StrokeMotionMode.Pulse, 0.5f, 0.3f);
+            Check(movedCenter.magnitude < 0.2f, "Pulse keeps the stroke in place (middle moved " + movedCenter.magnitude.ToString("0.000") + " m)");
+        }
+
+        yield return Press(Right);                         // Pulse -> Wave
+        yield return WaitTitle("Style: Wave");
+        if (pb != null) Check(Mat(stroke, "_WaveDensity") > 0.29f && Mathf.Approximately(Mat(stroke, "_RigidMode"), 0f), "Wave ripples along the stroke");
+
+        yield return Press(Left);                          // Wave -> Pulse (stick left goes back)
+        yield return WaitTitle("Style: Pulse");
+
+        float before = pb != null ? pb.Speed : 0f;
+        yield return Press(Up);                            // faster
+        yield return new WaitForSeconds(0.3f);
+        if (pb != null) Check(pb.Speed > before * 1.2f, "stick up makes it faster");
+
+        yield return Press(Grip);                          // record again
+        yield return WaitTitle("Hold the trigger and move");
+        if (pb != null)
+        {
+            Check(pb.Paused, "recording again stops the old movement");
+            Check(Mathf.Approximately(Mat(stroke, "_RigidMode"), 0f) && Mathf.Approximately(Mat(stroke, "_Amplitude"), 0f), "stroke is still while recording again");
+        }
+        yield return HoldTrigger(0.8f);
+        yield return WaitTitle("Style: Pulse");            // keeps the chosen style
+        if (pb != null) Check(!pb.Paused && Mathf.Approximately(Mat(stroke, "_RigidMode"), 1f), "new movement plays after recording again");
+
+        yield return Press(Trigger);                       // save
+        yield return new WaitForSeconds(1.2f);
+        Check(!recorder.IsRecording, "recorder is free again after saving");
+        Check(stroke != null && stroke.GetComponent<GesturePlayback>() != null, "saved stroke keeps its animation");
+
+        // ---- Stroke 2: keep it still ----
+        var stroke2 = StrokeFactory.Build("SelfTestStroke2", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 1.2f, 1.5f));
+        recorder.StartRecording(stroke2);
+        yield return WaitTitle("Animate this stroke");
+        yield return Press(Grip);
+        yield return new WaitForSeconds(1f);
+        Check(stroke2 != null && stroke2.GetComponent<GesturePlayback>() == null, "grip keeps the stroke as a still drawing");
+        Check(!recorder.IsRecording, "recorder free after keeping still");
+
+        // ---- Stroke 3: delete it ----
+        var stroke3 = StrokeFactory.Build("SelfTestStroke3", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 1.0f, 1.5f));
+        recorder.StartRecording(stroke3);
+        yield return WaitTitle("Animate this stroke");
+        yield return Press(B);
+        yield return new WaitForSeconds(1f);
+        Check(stroke3 == null, "B deletes the stroke");
+
+        // ---- Stroke 5: a straight sweep plays back and forth instead of being removed ----
+        sweep = true;
+        var stroke5 = StrokeFactory.Build("SelfTestSweep", mat, 60, 0.3f, 0.01f, null, new Vector3(-0.5f, 1.4f, 1.5f));
+        recorder.StartRecording(stroke5);
+        yield return WaitTitle("Animate this stroke");
+        yield return Press(Trigger);
+        yield return WaitTitle("Hold the trigger and move");
+        sweepStart = handTime + 0.4f;                      // the sweep starts when the trigger goes down
+        yield return HoldTrigger(1.2f);
+        yield return WaitTitle("Style:");
+        var spb = stroke5.GetComponent<GesturePlayback>();
+        if (spb != null)
+        {
+            Check(spb.PingPong, "a straight sweep plays back and forth");
+            Check(Mathf.Abs(spb.GestureSpeed - 1f / (2f * spb.RecordedDuration)) < 0.001f, "back and forth keeps the real speed (one cycle = there and back)");
+            Check(Mathf.Approximately(stroke5.GetComponentInChildren<MeshRenderer>().material.GetFloat("_PingPong"), 1f), "shader gets the back and forth flag");
+        }
+        yield return Press(Trigger);
+        yield return new WaitForSeconds(1.2f);
+        sweep = false;
+
+        // ---- Stroke 4: a closed circle with Rope keeps its join still ----
+        var circle = StrokeFactory.BuildCircle("SelfTestCircle", mat, 80, 0.15f, 0.01f, null, new Vector3(0.5f, 1.4f, 1.5f));
+        recorder.StartRecording(circle);
+        yield return WaitTitle("Animate this stroke");
+        yield return Press(Trigger);
+        yield return WaitTitle("Hold the trigger and move");
+        yield return HoldTrigger(0.8f);
+        yield return WaitTitle("Style:");
+        var cpb = circle.GetComponent<GesturePlayback>();
+        if (cpb != null)
+        {
+            Check(cpb.IsClosed, "circle is detected as a closed shape");
+            Check(cpb.EnvelopeFor(StrokeMotionMode.Rope) == 5, "Rope on a circle keeps the join still");
+        }
+        yield return Press(Trigger);
+        yield return new WaitForSeconds(1.2f);
+
+        recorder.recordDuration = oldMax;
+        GestureRecorder.DebugInput = false;
+        finished = true;
+        Debug.Log("[SelfTest] " + (failures == 0 ? "PASS" : "FAIL (" + failures + " checks)"));
+    }
+}

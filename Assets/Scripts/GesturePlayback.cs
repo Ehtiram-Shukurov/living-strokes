@@ -1,72 +1,591 @@
 using System.Collections.Generic;
 using UnityEngine;
 
+// How a recorded hand movement animates a stroke.
+// Rope  = one end stays still (the anchor) and the movement runs down the stroke to the free end, which moves as far as
+//         your hand did. Like shaking a rope you hold at one end. On a closed shape the join stays still.
+// Pulse = the stroke stays in place and moves as one solid object. It is held at the point nearest your hand when you start
+//         recording: that point follows your hand and the stroke turns around its own center. Wrist twist turns it too.
+//         It never bends and never leaves its place.
+// Wave  = each part of the stroke plays your movement a little after the part before, so it ripples along the stroke.
+// Lag   = old style, kept only so old data still loads. Not offered in the app.
+// Shake = grab and shake: the point you held moved with your hand and the rest of the stroke swung and settled like a
+//         flexible wire. Recorded by StrokeShaker and played back from a texture.
+public enum StrokeMotionMode { Wave, Pulse, Lag, Rope, Shake }
+
+// Loop: the movement repeats (a straight drift from start to end is removed so it joins up).
+// BackAndForth: the movement plays forward then backward, so a sweep keeps its full path.
+// Auto: back and forth when the hand ended far from where it started (a sweep), loop otherwise.
+public enum LoopShape { Auto, Loop, BackAndForth }
+
 public class GesturePlayback : MonoBehaviour
 {
+    // Settings read when Init runs. GestureRecorder copies its inspector values into these before recording.
+    public static float LagDelay = 0.03f;
+    public static float LagPower = 1.6f;
+    public static float RopeDelay = 0.2f;        // Rope: cycles of delay from the anchor to the free end
+    public static bool RopeAnchorAtStart = true; // Rope: true = the end where you started drawing stays still
+    public static bool RopePinFarEnd = true;     // Rope: the end farthest from the grab point stays still
+    public static float WaveWavelength = 0.5f;   // Wave: meters of stroke per full copy of the movement
+    public static float TiltGain = 1f;           // Pulse: 1 = the held point moves about as far as your hand did
+    public static float TwistGain = 1f;          // Pulse: 1 = the stroke turns as much as you turned your wrist
+    public static float MaxTiltDegrees = 70f;
+    public static bool AnchoredEnds = false;     // Wave: false = stroke ends move at half strength, true = ends stay still
+    public static bool Lighting = false;
+    public static bool UseCpuBaseline = false;   // true = same math on the CPU, for the performance comparison
+    public static float Amplitude = 0.1f;        // meters, used only when FaithfulScale is off
+    public static float DefaultSpeed = 0.2f;     // loops per second, used only when the recording length is unknown
+    public static float Variation = 0.15f;       // 0 = every cycle identical. About 0.15 = slight drift in size and timing
+    public static LoopShape LoopMode = LoopShape.Auto;
+    public static bool ExportOnInit = false;
+    public static string ExportLabel = "take";
+
+    // Faithful replay: the stroke moves by the real distance your hand moved, and one loop lasts as long as the recording.
+    public static bool FaithfulScale = true;
+    public static float ScaleGain = 1f;
+    public static bool UseRecordedTime = true;
+    public const float MinAmplitude = 0.02f;
+    public const float MaxAmplitude = 0.6f;
+
+    // The styles the app offers, in the order the thumbstick cycles through them.
+    public static readonly StrokeMotionMode[] Styles = { StrokeMotionMode.Rope, StrokeMotionMode.Pulse, StrokeMotionMode.Wave };
+
+    public StrokeMotionMode Mode { get; private set; }
+    public Vector3[] Offsets { get; private set; }       // detrended gesture divided by MaxDeviation (the motion texture)
+    public Quaternion[] Rotations { get; private set; }  // Pulse: rotation of the stroke over one loop (stroke space)
+    public List<Vector3> RawPositions { get; private set; }
+    public float Speed { get; private set; }
+    public float MaxDeviation { get; private set; }      // farthest the hand got from where it started, in meters
+    public float RecordedDuration { get; private set; }
+    public bool IsClosed { get; private set; }
+    public bool PingPong { get; private set; }           // true = plays forward then backward
+    public float StrokeLength { get; private set; }
+    public Vector3 Pivot { get; private set; }           // center of the stroke, stroke space
+    public float Radius { get; private set; }
+    public float GrabU { get; private set; } = 1f;       // where along the stroke it was held (0 start, 1 end)
+    public bool Paused { get; private set; }             // true while the stroke is being recorded again
+    public bool PinFar { get; private set; } = true;     // Rope: far end stays still (copied from RopePinFarEnd at Init)
+
+    Vector3[] centerline;
+    float[] centerlineU;
+
+    // Grab and shake recording (frame-major, StrokeShaker.Nodes per frame).
+    Vector3[] shakeData;
+    int shakeFrames;
+    public bool HasShake { get { return shakeData != null && shakeFrames > 0; } }
+    public float ShakeDuration { get; private set; }
+    public float GestureSpeed { get; private set; }      // loops per second for Pulse and Wave (from the hand path)
+    float speedFactor = 1f;                              // thumbstick faster/slower, applied to every style
+
+    // ---------- style parameters ----------
+
+    public void Parameters(StrokeMotionMode mode, out float density, out float power, out int envelope, out float amplitude, out bool rigid)
+    {
+        // Shake without a recording falls back to Pulse.
+        if (mode == StrokeMotionMode.Shake && !HasShake) mode = StrokeMotionMode.Pulse;
+        rigid = mode == StrokeMotionMode.Pulse && FaithfulScale;
+        switch (mode)
+        {
+            case StrokeMotionMode.Pulse: density = 0f; power = 1f; break;
+            case StrokeMotionMode.Lag: density = LagDelay; power = LagPower; break;
+            case StrokeMotionMode.Rope: density = RopeDelay; power = 1f; break;
+            default:
+                density = (FaithfulScale && StrokeLength > 0f) ? Mathf.Clamp(StrokeLength / Mathf.Max(WaveWavelength, 0.05f), 0.3f, 2f) : 1f;
+                power = 1f;
+                break;
+        }
+        envelope = EnvelopeFor(mode);
+        amplitude = AmplitudeFor(mode);
+    }
+
+    public float AmplitudeFor(StrokeMotionMode mode)
+    {
+        if (!FaithfulScale) return Amplitude;
+        return Mathf.Clamp(MaxDeviation * ScaleGain, MinAmplitude, MaxAmplitude);
+    }
+
+    // 0 = ends at half strength, 1 = ends still, 2 = no envelope, 3/4 = rope anchored at start/end, 5 = rope on a loop.
+    public int EnvelopeFor(StrokeMotionMode mode)
+    {
+        if (mode == StrokeMotionMode.Rope) return IsClosed ? 5 : (RopeAnchorAtStart ? 3 : 4);
+        if (FaithfulScale && mode == StrokeMotionMode.Pulse) return 2;
+        return AnchoredEnds ? 1 : 0;
+    }
+
+    // ---------- setup ----------
+
+    // Original entry point, kept so existing callers still work.
     public void Init(List<Vector3> positions, bool waveMode)
+    {
+        Init(positions, waveMode ? StrokeMotionMode.Wave : StrokeMotionMode.Pulse);
+    }
+
+    // positions: hand path in world space. duration: seconds the recording lasted (one loop takes that long).
+    // rotations: hand orientation for each position (optional, used by Pulse for wrist twist).
+    // grabPoint: where the hand was when recording started (optional). Pulse holds the stroke at its nearest point.
+    //            Without it, Pulse holds the point farthest from the center.
+    public void Init(List<Vector3> positions, StrokeMotionMode mode, float duration = 0f,
+                     List<Quaternion> rotations = null, Vector3? grabPoint = null)
     {
         if (positions == null || positions.Count < 2) return;
 
+        Mode = mode;
+        RawPositions = new List<Vector3>(positions);
+        RecordedDuration = duration;
+
+        int n = positions.Count;
         Vector3 startPos = positions[0];
-        Vector3 endPos = positions[positions.Count - 1];
-        Vector3[] offsets = new Vector3[positions.Count];
+        Vector3 endPos = positions[n - 1];
+        var offsets = new Vector3[n];
+        var worldOffsets = new Vector3[n];
 
         float maxDist = 0.01f;
-        foreach (var p in positions)
+        foreach (var p in positions) maxDist = Mathf.Max(maxDist, Vector3.Distance(startPos, p));
+        MaxDeviation = maxDist;
+
+        float drift = Vector3.Distance(startPos, endPos);
+        PingPong = LoopMode == LoopShape.BackAndForth || (LoopMode == LoopShape.Auto && drift > 0.05f && drift > 0.6f * maxDist);
+        // One cycle = the recording once (loop) or there and back (back and forth), at the real speed.
+        float cycle = PingPong ? 2f * duration : duration;
+        GestureSpeed = (UseRecordedTime && duration > 0.05f) ? 1f / cycle : DefaultSpeed;
+        shakeData = null;
+        shakeFrames = 0;
+        speedFactor = 1f;
+        Speed = NaturalSpeed(mode);
+
+        for (int i = 0; i < n; i++)
         {
-            float d = Vector3.Distance(startPos, p);
-            if (d > maxDist) maxDist = d;
+            float t = (float)i / (n - 1);
+            // Loop: remove the straight drift so the end joins the start. Back and forth: keep the whole path.
+            worldOffsets[i] = PingPong ? positions[i] - startPos : positions[i] - Vector3.Lerp(startPos, endPos, t);
         }
-
-        for (int i = 0; i < positions.Count; i++)
-        {
-            float t = (float)i / (positions.Count - 1);
-            Vector3 baseline = Vector3.Lerp(startPos, endPos, t);
-
-            Vector3 pureGesture = (positions[i] - baseline) / maxDist;
-
-            offsets[i] = transform.InverseTransformVector(pureGesture);
-        }
-
-        Texture2D motionTex = new Texture2D(positions.Count, 1, TextureFormat.RGBAFloat, false);
-        motionTex.wrapMode = TextureWrapMode.Repeat;
-        motionTex.filterMode = FilterMode.Bilinear;
-
-        for (int i = 0; i < positions.Count; i++)
-        {
-            motionTex.SetPixel(i, 0, new Color(offsets[i].x, offsets[i].y, offsets[i].z, 1f));
-        }
-        motionTex.Apply();
+        if (!PingPong) SmoothSeam(worldOffsets);
+        for (int i = 0; i < n; i++)
+            offsets[i] = transform.InverseTransformVector(worldOffsets[i] / maxDist);
+        Offsets = offsets;
 
         var filters = GetComponentsInChildren<MeshFilter>();
-        foreach (var filter in filters)
-        {
-            Mesh mesh = filter.mesh;
-            Vector3[] verts = mesh.vertices;
-            Vector2[] uvs = new Vector2[verts.Length];
-            int pairCount = verts.Length / 2;
-            for (int i = 0; i < verts.Length; i++)
-            {
-                float t = (float)(i / 2) / (pairCount > 0 ? pairCount : 1);
-                uvs[i] = new Vector2(t, 0f);
-            }
-            mesh.uv = uvs;
-        }
+        ReadStrokeShape(filters);
 
-        var renderers = GetComponentsInChildren<MeshRenderer>();
-        foreach (var r in renderers)
+        Rotations = BuildRotations(worldOffsets, rotations, grabPoint);
+        GrabU = FindGrabU(grabPoint);
+        PinFar = RopePinFarEnd;
+        Paused = false;
+
+        var motionTex = new Texture2D(n, 1, TextureFormat.RGBAFloat, false);
+        motionTex.wrapMode = TextureWrapMode.Repeat;
+        motionTex.filterMode = FilterMode.Bilinear;
+        var rotTex = new Texture2D(n, 1, TextureFormat.RGBAFloat, false);
+        rotTex.wrapMode = TextureWrapMode.Repeat;
+        rotTex.filterMode = FilterMode.Bilinear;
+        for (int i = 0; i < n; i++)
+        {
+            motionTex.SetPixel(i, 0, new Color(offsets[i].x, offsets[i].y, offsets[i].z, 1f));
+            var q = Rotations[i];
+            rotTex.SetPixel(i, 0, new Color(q.x, q.y, q.z, q.w));
+        }
+        motionTex.Apply();
+        rotTex.Apply();
+
+        Parameters(mode, out float density, out float power, out int envelope, out float amplitude, out bool rigid);
+
+        foreach (var r in GetComponentsInChildren<MeshRenderer>())
         {
             Material mat = new Material(r.material);
             mat.SetTexture("_MotionTex", motionTex);
-            mat.SetFloat("_Speed", 0.2f);
-            mat.SetFloat("_WaveDensity", waveMode ? 1.0f : 0.0f);
-            mat.SetFloat("_Amplitude", 0.1f);
+            mat.SetTexture("_RotTex", rotTex);
+            mat.SetVector("_Pivot", Pivot);
+            mat.SetFloat("_Speed", Speed);
+            mat.SetFloat("_Lighting", Lighting ? 1f : 0f);
+            mat.SetFloat("_Variation", Variation);
+            mat.SetFloat("_GrabU", GrabU);
+            mat.SetFloat("_PinFar", PinFar ? 1f : 0f);
+            mat.SetFloat("_PingPong", PingPong ? 1f : 0f);
+            ApplyToMaterial(mat, density, power, envelope, amplitude, rigid);
             r.material = mat;
         }
+
+        var oldCpu = GetComponent<GesturePlaybackCPU>();
+        if (oldCpu != null) Destroy(oldCpu);
+        if (UseCpuBaseline)
+        {
+            var cpu = gameObject.AddComponent<GesturePlaybackCPU>();
+            cpu.Init(offsets, density, power, envelope, Speed, amplitude, rigid, Rotations, Pivot, PingPong);
+            cpu.SetGrab(GrabU, PinFar);
+        }
+
+        if (ExportOnInit)
+            GestureExporter.Export(this, ExportLabel);
     }
+
+    float NaturalSpeed(StrokeMotionMode mode)
+    {
+        if (mode == StrokeMotionMode.Shake && HasShake) return 1f / Mathf.Max(ShakeDuration, 0.1f);
+        return GestureSpeed;
+    }
+
+    // Stores a grab-and-shake recording and makes it available as the Shake style.
+    public void SetShake(Vector3[] data, int frames, float duration)
+    {
+        shakeData = data;
+        shakeFrames = frames;
+        ShakeDuration = duration;
+        var tex = new Texture2D(StrokeShaker.Nodes, frames, TextureFormat.RGBAFloat, false);
+        tex.wrapMode = TextureWrapMode.Repeat;
+        tex.filterMode = FilterMode.Bilinear;
+        for (int f = 0; f < frames; f++)
+            for (int i = 0; i < StrokeShaker.Nodes; i++)
+            {
+                Vector3 d = data[f * StrokeShaker.Nodes + i];
+                tex.SetPixel(i, f, new Color(d.x, d.y, d.z, 1f));
+            }
+        tex.Apply();
+        foreach (var r in GetComponentsInChildren<MeshRenderer>())
+        {
+            r.material.SetTexture("_ShakeTex", tex);
+            r.material.SetFloat("_ShakeNodes", StrokeShaker.Nodes);
+        }
+        var cpu = GetComponent<GesturePlaybackCPU>();
+        if (cpu != null) cpu.SetShake(data, frames);
+        SetMode(Mode);
+    }
+
+    void ApplyToMaterial(Material mat, float density, float power, int envelope, float amplitude, bool rigid)
+    {
+        bool shake = Mode == StrokeMotionMode.Shake && HasShake;
+        mat.SetFloat("_ShakeMode", (shake && !UseCpuBaseline) ? 1f : 0f);
+        mat.SetFloat("_WaveDensity", density);
+        mat.SetFloat("_DelayPower", power);
+        mat.SetFloat("_EnvelopeMode", envelope);
+        // CPU baseline does the motion itself, so the shader must not add it a second time.
+        mat.SetFloat("_RigidMode", (rigid && !UseCpuBaseline) ? 1f : 0f);
+        mat.SetFloat("_Amplitude", UseCpuBaseline ? 0f : amplitude);
+    }
+
+    // Position along the stroke (0 to 1) nearest the grab point. Without one: the end of the stroke.
+    float FindGrabU(Vector3? grabPoint)
+    {
+        if (!grabPoint.HasValue || centerline == null || centerline.Length == 0) return 1f;
+        Vector3 local = transform.InverseTransformPoint(grabPoint.Value);
+        float best = float.MaxValue, u = 1f;
+        for (int i = 0; i < centerline.Length; i++)
+        {
+            float d = (centerline[i] - local).sqrMagnitude;
+            if (d < best) { best = d; u = centerlineU[i]; }
+        }
+        return u;
+    }
+
+    // Stops the motion while the stroke is recorded again, so only the new movement is visible.
+    public void PauseMotion()
+    {
+        Paused = true;
+        foreach (var r in GetComponentsInChildren<MeshRenderer>())
+        {
+            r.material.SetFloat("_Amplitude", 0f);
+            r.material.SetFloat("_RigidMode", 0f);
+            r.material.SetFloat("_ShakeMode", 0f);
+        }
+        var cpu = GetComponent<GesturePlaybackCPU>();
+        if (cpu != null) cpu.enabled = false;
+    }
+
+    public void ResumeMotion()
+    {
+        Paused = false;
+        var cpu = GetComponent<GesturePlaybackCPU>();
+        if (cpu != null) cpu.enabled = true;
+        SetMode(Mode);
+    }
+
+    // The motion at one point right now, the same as the shader draws it (used by attached strokes).
+    // displacement: offset of that point in stroke space. rotation: Pulse turns the whole stroke around Pivot.
+    public bool CurrentMotion(float u, out Vector3 displacement, out Quaternion rotation)
+    {
+        displacement = Vector3.zero;
+        rotation = Quaternion.identity;
+        if (Paused || Offsets == null) return false;
+        float t = Time.timeSinceLevelLoad * Speed;
+        float vary = 1f + Variation * Mathf.Sin(t * 6.2831853f * 0.37f + 1.3f);
+        t += Variation * 0.04f * Mathf.Sin(t * 6.2831853f * 0.23f);
+        if (Mode == StrokeMotionMode.Shake && HasShake)
+        {
+            displacement = GesturePlaybackCPU.SampleShake(shakeData, shakeFrames, u, t) * vary;
+            return true;
+        }
+        Parameters(Mode, out float density, out float power, out int envelope, out float amplitude, out bool rigid);
+        if (rigid)
+        {
+            Quaternion q = GesturePlaybackCPU.SampleQuat(Rotations, t, PingPong);
+            rotation = Quaternion.SlerpUnclamped(Quaternion.identity, q, vary);
+            return true;
+        }
+        displacement = GesturePlaybackCPU.Displacement(Offsets, u, t, density, power, envelope, amplitude, PingPong, GrabU, PinFar) * vary;
+        return true;
+    }
+
+    // Softens the join where the loop wraps from the end back to the start, so the motion does not jerk once per cycle.
+    static void SmoothSeam(Vector3[] v)
+    {
+        int n = v.Length;
+        if (n < 12) return;
+        int k = Mathf.Max(3, n / 20);      // samples on each side of the join that get smoothed
+        int m = Mathf.Max(1, k / 2);       // averaging half width
+        var copy = (Vector3[])v.Clone();
+        for (int d = -k; d < k; d++)
+        {
+            int i = ((d % n) + n) % n;
+            Vector3 sum = Vector3.zero;
+            for (int j = -m; j <= m; j++) sum += copy[((i + j) % n + n) % n];
+            float w = 1f - Mathf.Abs(d + 0.5f) / k;   // strongest right at the join
+            v[i] = Vector3.Lerp(copy[i], sum / (2 * m + 1), Mathf.Clamp01(w));
+        }
+    }
+
+    // Finds the stroke's centerline, length, center and whether it is a loop.
+    void ReadStrokeShape(MeshFilter[] filters)
+    {
+        var info = GetComponent<StrokeInfo>();
+        var pts = new List<Vector3>();
+        if (info != null && info.centerline.Count >= 2)
+        {
+            pts.AddRange(info.centerline);
+        }
+        else if (filters.Length > 0)
+        {
+            // Older flat ribbon strokes: pairs of left/right vertices. Also give them the uv the shader needs.
+            Mesh mesh = filters[0].mesh;
+            Vector3[] v = mesh.vertices;
+            int pairs = v.Length / 2;
+            for (int i = 0; i < pairs; i++) pts.Add((v[2 * i] + v[2 * i + 1]) * 0.5f);
+            foreach (var f in filters)
+            {
+                Mesh m = f.mesh;
+                Vector3[] verts = m.vertices;
+                var uvs = new Vector2[verts.Length];
+                int pc = verts.Length / 2;
+                for (int i = 0; i < verts.Length; i++)
+                    uvs[i] = new Vector2((float)(i / 2) / (pc > 0 ? pc : 1), 0f);
+                m.uv = uvs;
+            }
+        }
+
+        centerline = pts.ToArray();
+        centerlineU = new float[centerline.Length];
+        float len = 0f;
+        for (int i = 1; i < centerline.Length; i++)
+        {
+            len += Vector3.Distance(centerline[i], centerline[i - 1]);
+            centerlineU[i] = len;
+        }
+        for (int i = 0; i < centerlineU.Length; i++) centerlineU[i] = len > 0f ? centerlineU[i] / len : 0f;
+        StrokeLength = len;
+        IsClosed = info != null ? info.closed : StrokeInfo.IsLoop(pts, len);
+
+        Vector3 c = Vector3.zero;
+        foreach (var p in centerline) c += p;
+        Pivot = centerline.Length > 0 ? c / centerline.Length : Vector3.zero;
+        float rad = 0f;
+        foreach (var p in centerline) rad = Mathf.Max(rad, Vector3.Distance(p, Pivot));
+        Radius = rad;
+    }
+
+    // Pulse: turns the hand path into rotations of the stroke around its own center.
+    // The stroke is held at one point (the handle). The handle follows the hand, so the stroke swings or tilts around its
+    // center by the angle that moves the handle about as far as the hand moved. Wrist twist turns it around the handle line.
+    public Vector3 HandleLocal { get; private set; }
+
+    Quaternion[] BuildRotations(Vector3[] worldOffsets, List<Quaternion> handRotations, Vector3? grabPoint)
+    {
+        int n = worldOffsets.Length;
+        var q = new Quaternion[n];
+
+        // Choose the handle: the centerline point nearest the grab point, or the point farthest from the center.
+        Vector3 handle = Pivot;
+        float best = float.MaxValue, far = -1f;
+        Vector3 grabLocal = grabPoint.HasValue ? transform.InverseTransformPoint(grabPoint.Value) : Vector3.zero;
+        foreach (var p in centerline)
+        {
+            if (grabPoint.HasValue)
+            {
+                float dd = (p - grabLocal).sqrMagnitude;
+                if (dd < best) { best = dd; handle = p; }
+            }
+            else
+            {
+                float dd = (p - Pivot).sqrMagnitude;
+                if (dd > far) { far = dd; handle = p; }
+            }
+        }
+        // A handle right at the center cannot turn anything. Use the farthest point instead.
+        if ((handle - Pivot).magnitude < 0.3f * Mathf.Max(Radius, 0.01f))
+        {
+            far = -1f;
+            foreach (var p in centerline)
+            {
+                float dd = (p - Pivot).sqrMagnitude;
+                if (dd > far) { far = dd; handle = p; }
+            }
+        }
+        HandleLocal = handle;
+
+        Vector3 arm = transform.TransformVector(handle - Pivot);
+        float armLength = Mathf.Max(arm.magnitude, 0.05f);
+        Vector3 armDir = arm.sqrMagnitude > 1e-8f ? arm.normalized : Vector3.right;
+
+        bool useWrist = handRotations != null && handRotations.Count == n && TwistGain > 0f;
+        Quaternion endTurn = useWrist ? handRotations[n - 1] * Quaternion.Inverse(handRotations[0]) : Quaternion.identity;
+        Quaternion toLocal = Quaternion.Inverse(transform.rotation);
+        Quaternion prev = Quaternion.identity;
+
+        for (int i = 0; i < n; i++)
+        {
+            Vector3 d = worldOffsets[i] * ScaleGain;
+            Vector3 side = d - armDir * Vector3.Dot(d, armDir);   // pulling along the arm cannot turn it
+            float mag = side.magnitude;
+            Quaternion swing = Quaternion.identity;
+            if (mag > 1e-5f)
+            {
+                float angle = Mathf.Min(mag / armLength * Mathf.Rad2Deg * TiltGain, MaxTiltDegrees);
+                swing = Quaternion.AngleAxis(angle, Vector3.Cross(armDir, side / mag).normalized);
+            }
+
+            Quaternion twist = Quaternion.identity;
+            if (useWrist)
+            {
+                float t = (float)i / (n - 1);
+                Quaternion rel = handRotations[i] * Quaternion.Inverse(handRotations[0]);
+                rel = Quaternion.Slerp(Quaternion.identity, Quaternion.Inverse(endTurn), t) * rel;  // loop closes smoothly
+                Vector3 axisPart = new Vector3(rel.x, rel.y, rel.z);
+                Vector3 proj = armDir * Vector3.Dot(axisPart, armDir);
+                var tw = new Quaternion(proj.x, proj.y, proj.z, rel.w);
+                float len = Mathf.Sqrt(tw.x * tw.x + tw.y * tw.y + tw.z * tw.z + tw.w * tw.w);
+                if (len > 1e-6f)
+                {
+                    tw = new Quaternion(tw.x / len, tw.y / len, tw.z / len, tw.w / len);
+                    twist = Quaternion.SlerpUnclamped(Quaternion.identity, tw, TwistGain);
+                }
+            }
+
+            Quaternion local = toLocal * (swing * twist) * transform.rotation;
+            if (Quaternion.Dot(local, prev) < 0f) local = new Quaternion(-local.x, -local.y, -local.z, -local.w);
+            q[i] = local;
+            prev = local;
+        }
+        return q;
+    }
+
+    // ---------- runtime changes ----------
+
+    // Switch style on an existing stroke without recording again.
+    public void SetMode(StrokeMotionMode mode)
+    {
+        Mode = mode;
+        Parameters(mode, out float density, out float power, out int envelope, out float amplitude, out bool rigid);
+        foreach (var r in GetComponentsInChildren<MeshRenderer>())
+            ApplyToMaterial(r.material, density, power, envelope, amplitude, rigid);
+        var cpu = GetComponent<GesturePlaybackCPU>();
+        if (cpu != null)
+        {
+            cpu.SetShape(density, power, envelope, amplitude, rigid);
+            cpu.SetShake(mode == StrokeMotionMode.Shake && HasShake ? shakeData : null, shakeFrames);
+        }
+        ApplySpeed();
+    }
+
+    void ApplySpeed()
+    {
+        Speed = NaturalSpeed(Mode) * speedFactor;
+        foreach (var r in GetComponentsInChildren<MeshRenderer>())
+            r.material.SetFloat("_Speed", Speed);
+        var cpu = GetComponent<GesturePlaybackCPU>();
+        if (cpu != null) cpu.Speed = Speed;
+    }
+
+    public static StrokeMotionMode NextMode(StrokeMotionMode mode) { return Step(mode, 1); }
+    public static StrokeMotionMode PreviousMode(StrokeMotionMode mode) { return Step(mode, -1); }
+
+    static StrokeMotionMode Step(StrokeMotionMode mode, int dir)
+    {
+        int i = System.Array.IndexOf(Styles, mode);
+        if (i < 0) return Styles[0];
+        return Styles[(i + dir + Styles.Length) % Styles.Length];
+    }
+
+    public static string ModeTitle(StrokeMotionMode mode)
+    {
+        switch (mode)
+        {
+            case StrokeMotionMode.Pulse: return "Pulse";
+            case StrokeMotionMode.Lag: return "Lag";
+            case StrokeMotionMode.Rope: return "Rope";
+            case StrokeMotionMode.Shake: return "Shake";
+            default: return "Wave";
+        }
+    }
+
+    public static string ModeDescription(StrokeMotionMode mode)
+    {
+        switch (mode)
+        {
+            case StrokeMotionMode.Pulse: return "Stays in place and moves as one solid piece, tilting and turning the way your hand did.";
+            case StrokeMotionMode.Lag: return "Like your hand, but the end of the stroke follows a moment later.";
+            case StrokeMotionMode.Rope: return "Like a rope you shake: one end stays put and your movement runs down to the free end.";
+            case StrokeMotionMode.Shake: return "Your shake, played back: the part you held moves like your hand and the rest swings and settles.";
+            default: return "Your movement ripples along the stroke, each part a moment after the one before.";
+        }
+    }
+
+    // Sets the speed in loops per second. Kept as a factor, so switching style keeps "faster" or "slower".
     public void SetSpeed(float speed)
     {
-        foreach (var r in GetComponentsInChildren<MeshRenderer>())
-            r.material.SetFloat("_Speed", speed);
+        speedFactor = speed / Mathf.Max(NaturalSpeed(Mode), 0.0001f);
+        ApplySpeed();
+    }
+
+    // Back to one loop per recording length (or the default speed if the length is unknown).
+    public void ResetSpeed()
+    {
+        speedFactor = 1f;
+        ApplySpeed();
+    }
+
+    void OnDestroy()
+    {
+        var cpu = GetComponent<GesturePlaybackCPU>();
+        if (cpu != null) Destroy(cpu);
+    }
+
+    // ---------- for export and analysis ----------
+
+    // Displacement (stroke space) of the point at position u along the stroke, at loop phase timeOffset (0 to 1).
+    public Vector3 MotionAt(StrokeMotionMode mode, float u, float timeOffset)
+    {
+        if (mode == StrokeMotionMode.Shake && HasShake)
+            return GesturePlaybackCPU.SampleShake(shakeData, shakeFrames, u, timeOffset);
+        Parameters(mode, out float density, out float power, out int envelope, out float amplitude, out bool rigid);
+        if (rigid)
+        {
+            Vector3 rel = CenterlineAt(u) - Pivot;
+            Quaternion q = GesturePlaybackCPU.SampleQuat(Rotations, timeOffset, PingPong);
+            return q * rel - rel;
+        }
+        return GesturePlaybackCPU.Displacement(Offsets, u, timeOffset, density, power, envelope, amplitude, PingPong, GrabU, PinFar);
+    }
+
+    public Vector3 CenterlineAt(float u)
+    {
+        if (centerline == null || centerline.Length == 0) return Vector3.zero;
+        if (centerline.Length == 1) return centerline[0];
+        for (int i = 1; i < centerline.Length; i++)
+        {
+            if (centerlineU[i] >= u)
+            {
+                float span = centerlineU[i] - centerlineU[i - 1];
+                float f = span > 1e-6f ? (u - centerlineU[i - 1]) / span : 0f;
+                return Vector3.Lerp(centerline[i - 1], centerline[i], f);
+            }
+        }
+        return centerline[centerline.Length - 1];
     }
 }

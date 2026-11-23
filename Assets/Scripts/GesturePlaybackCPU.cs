@@ -1,0 +1,218 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+// CPU baseline for the performance comparison.
+// Does exactly what LivingStroke_GPU.shader does in its vertex stage, but in C# every frame,
+// then uploads the vertices with Mesh.SetVertices. Used only for measurements, never in the normal app.
+public class GesturePlaybackCPU : MonoBehaviour
+{
+    public float Speed;
+
+    class Target
+    {
+        public Mesh mesh;
+        public Vector3[] original;
+        public float[] u;
+        public Vector3[] work;
+    }
+
+    Vector3[] offsets;
+    Quaternion[] rotations;
+    Vector3 pivot;
+    float density, power, amplitude;
+    int envelopeMode;
+    bool rigid;
+    bool pingPong;
+    float grabU = 1f;
+    bool pinFar = true;
+    Vector3[] shake;   // frame-major, StrokeShaker.Nodes per frame
+    int shakeFrames;
+    readonly List<Target> targets = new List<Target>();
+
+    public void Init(Vector3[] gestureOffsets, float density, float power, int envelopeMode, float speed, float amplitude,
+                     bool rigid = false, Quaternion[] rotations = null, Vector3 pivot = default, bool pingPong = false)
+    {
+        this.pingPong = pingPong;
+        offsets = gestureOffsets;
+        this.density = density;
+        this.power = power;
+        this.envelopeMode = envelopeMode;
+        this.amplitude = amplitude;
+        this.rigid = rigid;
+        this.rotations = rotations;
+        this.pivot = pivot;
+        Speed = speed;
+        Rebind();
+    }
+
+    public void SetGrab(float u, bool pin)
+    {
+        grabU = u;
+        pinFar = pin;
+    }
+
+    public void SetShake(Vector3[] data, int frames)
+    {
+        shake = data;
+        shakeFrames = frames;
+    }
+
+    public void SetShape(float newDensity, float newPower, int newEnvelopeMode, float newAmplitude, bool newRigid = false)
+    {
+        density = newDensity;
+        power = newPower;
+        envelopeMode = newEnvelopeMode;
+        amplitude = newAmplitude;
+        rigid = newRigid;
+    }
+
+    // Call again if the meshes were replaced (for example after cloning a stroke).
+    public void Rebind()
+    {
+        targets.Clear();
+        foreach (var filter in GetComponentsInChildren<MeshFilter>())
+        {
+            Mesh mesh = filter.mesh;
+            Vector3[] verts = mesh.vertices;
+            Vector2[] uvs = mesh.uv;
+            var t = new Target { mesh = mesh, original = verts, work = new Vector3[verts.Length], u = new float[verts.Length] };
+            for (int i = 0; i < verts.Length; i++)
+                t.u[i] = i < uvs.Length ? uvs[i].x : 0f;
+            mesh.MarkDynamic();
+            targets.Add(t);
+        }
+    }
+
+    void Update()
+    {
+        if (offsets == null) return;
+        float time = Time.timeSinceLevelLoad * Speed;
+        if (shake != null && shakeFrames > 0)
+        {
+            foreach (var t in targets)
+            {
+                for (int i = 0; i < t.original.Length; i++)
+                    t.work[i] = t.original[i] + SampleShake(shake, shakeFrames, t.u[i], time);
+                t.mesh.SetVertices(t.work);
+            }
+            return;
+        }
+        if (rigid && rotations != null && rotations.Length > 0)
+        {
+            Quaternion q = SampleQuat(rotations, time, pingPong);
+            foreach (var t in targets)
+            {
+                for (int i = 0; i < t.original.Length; i++)
+                    t.work[i] = pivot + q * (t.original[i] - pivot);
+                t.mesh.SetVertices(t.work);
+            }
+            return;
+        }
+        foreach (var t in targets)
+        {
+            for (int i = 0; i < t.original.Length; i++)
+                t.work[i] = t.original[i] + Displacement(offsets, t.u[i], time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar);
+            t.mesh.SetVertices(t.work);
+        }
+    }
+
+    // Same formula as the vertex shader (non rigid styles). timeOffset = time * speed. Also used by the exporter.
+    public static Vector3 Displacement(Vector3[] offsets, float u, float timeOffset, float density, float power, int envelopeMode, float amplitude,
+                                       bool pingPong = false, float grabU = 1f, bool pinFar = true)
+    {
+        float ua;   // distance from the anchor or grab point, 0 to 1
+        if (envelopeMode >= 7)
+        {
+            float dd = Mathf.Abs(u - grabU);
+            ua = Mathf.Clamp01(Mathf.Min(dd, 1f - dd) * 2f);
+        }
+        else if (envelopeMode == 6)
+        {
+            ua = Mathf.Clamp01(Mathf.Abs(u - grabU) / Mathf.Max(Mathf.Max(grabU, 1f - grabU), 0.0001f));
+        }
+        else
+        {
+            ua = envelopeMode >= 5 ? 1f - Mathf.Abs(2f * u - 1f) : (envelopeMode == 4 ? 1f - u : u);
+        }
+        float delay = Mathf.Pow(Mathf.Max(ua, 0.00001f), power) * density;
+        Vector3 raw = SampleSequence(offsets, timeOffset - delay, pingPong);
+        float half = 0.5f + Mathf.Sin(u * 3.14159f) * 0.5f;
+        float anchored = Mathf.Sin(u * 3.14159f);
+        float envelope = envelopeMode >= 6 ? (pinFar ? 1f - ua : 1f)
+                       : (envelopeMode >= 3 ? ua : (envelopeMode == 2 ? 1f : (envelopeMode == 1 ? anchored : half)));
+        return raw * (envelope * amplitude);
+    }
+
+    static float Frac(float x) { return x - Mathf.Floor(x); }
+
+    // Same as the shader's shake lookup: bilinear between stroke points (clamped) and frames (wrapping).
+    public static Vector3 SampleShake(Vector3[] data, int frames, float u, float time)
+    {
+        int nodes = StrokeShaker.Nodes;
+        float px = Mathf.Clamp01(u) * (nodes - 1);
+        int x0 = Mathf.Min(Mathf.FloorToInt(px), nodes - 2);
+        float fx = px - x0;
+        float py = Frac(time) * frames - 0.5f;
+        int y0 = Mathf.FloorToInt(py);
+        float fy = py - y0;
+        int ya = ((y0 % frames) + frames) % frames;
+        int yb = (ya + 1) % frames;
+        Vector3 a = Vector3.Lerp(data[ya * nodes + x0], data[ya * nodes + x0 + 1], fx);
+        Vector3 b = Vector3.Lerp(data[yb * nodes + x0], data[yb * nodes + x0 + 1], fx);
+        return Vector3.Lerp(a, b, fy);
+    }
+
+    // Matches a 1D texture with Repeat wrap and Bilinear filtering (texel centers at (i + 0.5) / n).
+    static Vector3 SampleRepeatBilinear(Vector3[] data, float s)
+    {
+        int n = data.Length;
+        float x = s * n - 0.5f;
+        int i0 = Mathf.FloorToInt(x);
+        float f = x - i0;
+        int a = ((i0 % n) + n) % n;
+        int b = (a + 1) % n;
+        return Vector3.Lerp(data[a], data[b], f);
+    }
+
+    // Loop: wrap around. Back and forth: 0 to 1 then 1 to 0, between the first and last sample (same as the shader).
+    public static Vector3 SampleSequence(Vector3[] data, float x, bool pingPong)
+    {
+        if (!pingPong) return SampleRepeatBilinear(data, Frac(x));
+        int n = data.Length;
+        float s = 1f - Mathf.Abs(2f * Frac(x) - 1f);
+        float xi = s * (n - 1);
+        int i0 = Mathf.Clamp(Mathf.FloorToInt(xi), 0, n - 1);
+        int i1 = Mathf.Min(i0 + 1, n - 1);
+        return Vector3.Lerp(data[i0], data[i1], xi - i0);
+    }
+
+    // Same as the shader: blend the two nearest stored rotations component by component, then normalize.
+    // x is loop time (any value); it is wrapped or bounced depending on pingPong.
+    public static Quaternion SampleQuat(Quaternion[] data, float x, bool pingPong = false)
+    {
+        int n = data.Length;
+        if (n == 0) return Quaternion.identity;
+        int a, b;
+        float f;
+        if (pingPong)
+        {
+            float s = 1f - Mathf.Abs(2f * Frac(x) - 1f);
+            float xi = s * (n - 1);
+            a = Mathf.Clamp(Mathf.FloorToInt(xi), 0, n - 1);
+            b = Mathf.Min(a + 1, n - 1);
+            f = xi - a;
+        }
+        else
+        {
+            float xs = Frac(x) * n - 0.5f;
+            int i0 = Mathf.FloorToInt(xs);
+            f = xs - i0;
+            a = ((i0 % n) + n) % n;
+            b = (a + 1) % n;
+        }
+        Quaternion qa = data[a], qb = data[b];
+        var q = new Quaternion(Mathf.Lerp(qa.x, qb.x, f), Mathf.Lerp(qa.y, qb.y, f), Mathf.Lerp(qa.z, qb.z, f), Mathf.Lerp(qa.w, qb.w, f));
+        float len = Mathf.Sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+        return len > 1e-6f ? new Quaternion(q.x / len, q.y / len, q.z / len, q.w / len) : Quaternion.identity;
+    }
+}

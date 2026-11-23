@@ -17,27 +17,51 @@ After drawing a stroke, you perform a physical gesture with your arm. That movem
 
 ## Interaction Flow
 
-1. **Draw** — hold the right trigger and move to create a ribbon stroke in space
-2. **Confirm** — keep the stroke or erase and redraw
-3. **Choose animation style** — Wave travels the gesture end to end, Pulse moves the whole stroke together
-4. **Record your gesture** — 3 seconds with a colored trail showing your movement in real time
-5. **Preview** — see the animation before committing, redo if it is not right
-6. **Add rhythm** — optional second gesture that controls how fast the animation cycles
-7. **Finish** — the stroke is permanently alive
+Instructions appear on a panel that floats a little to the left of your view, below eye level. It follows your head when you turn away.
 
-![Gesture recording in progress](Media/gesture_recording.png)
+1. **Draw** — hold the right trigger and move. Press harder for a thicker line. Strokes are smoothed, round and tapered
+2. **Animate it?** — trigger to animate, grip to keep it as a still drawing, B to delete it
+3. **Record your movement** — hold the trigger, move your hand the way the stroke should move, let go. A thin line shows where your controller has been. The stroke stays still while you record (also when you record again), so you only see your own movement
+4. **Pick a style and save** — flick the thumbstick left or right to switch styles live on your stroke, up or down for faster or slower, trigger to save, grip to record again
+
+Styles:
+- **Rope** (default) — like a rope you shake: one end of the stroke stays still and your movement runs down to the free end, which moves as far as your hand did. On a closed loop the join stays still
+- **Pulse** — the stroke stays in place and moves as one solid piece. It is held at the point nearest your hand when you started recording: that point follows your hand and the stroke swings and tilts around its own center. Twisting your wrist turns it
+- **Wave** — your movement ripples along the stroke, each part a moment after the one before
+
+One loop lasts as long as your recording, and the stroke moves by the real distance your hand moved. A sweep (your hand ends far from where it started) plays forward and back instead of being cut. Each loop drifts slightly in size and timing so it does not look like a recording on repeat.
+
+![Recording a gesture](Media/animated_strokes.png)
+
+---
+
+
+## Controls
+
+Right controller. The same buttons mean the same thing everywhere.
+
+| Button | Meaning | While drawing | After a stroke |
+|---|---|---|---|
+| Trigger | Yes, do it | Draw (harder = thicker) | Animate, record (hold), save |
+| Grip | No, back | | Keep still, record again |
+| Thumbstick left / right | Choose | Color | Style |
+| Thumbstick up / down | More / less | Brush size | Speed |
+| B | Undo | Undo last stroke | Delete the new stroke |
+
+Left hand menu (look at your left palm): passthrough toggle and delete all.
+Left thumbstick click: photo mode, hides the instruction panel and the brush dot for screenshots and videos.
 
 ---
 
 ## Technical Approach
 
-The gesture recording pipeline strips out straight-line drift from the recorded arm path and normalizes the remaining deviation — leaving only the pure character of the movement. That shape gets baked into a GPU motion texture at runtime. A custom HLSL vertex shader samples that texture every frame and displaces the stroke's mesh vertices, producing smooth continuous animation with no CPU cost per frame.
+Strokes are built as round tubes along a smoothed, evenly spaced centerline, tapered at the ends, with width from trigger pressure. The gesture recording pipeline samples the right hand position and rotation, resamples it to evenly spaced points in time, strips out straight-line drift from the recorded path and normalizes the remaining deviation — leaving only the character of the movement. That shape gets baked into a one dimensional GPU motion texture at runtime. A custom HLSL vertex shader samples that texture every frame and displaces the stroke's mesh vertices, so the mesh is never touched by C# after the gesture is recorded. Rope and Wave delay the movement along the stroke (Rope also keeps one end still and grows the movement toward the free end). Pulse stores a rotation per sample in a second small texture and turns the whole stroke around its center in the shader.
 
-The interaction system is built as a coroutine-based state machine with confirmation and preview steps at every stage, giving users full control over what gets committed to the scene.
+The interaction system is built as a coroutine-based state machine with a confirmation or choice at every step, giving users full control over what gets committed to the scene.
 
 Built on top of the CavePainting Lite codebase from UMN's IV/LAB.
 
-![Animated strokes in mixed reality](Media/animated_strokes.png)
+![Drawing a stroke](Media/gesture_recording.png)
 
 ---
 

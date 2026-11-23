@@ -2,21 +2,43 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.XR;
 
+// Drawing with the right controller.
+// Trigger = draw (press harder = thicker). Thumbstick left/right = color, up/down = brush size. B = undo last stroke.
+// Strokes are round, smoothed, tapered tubes (StrokeMeshBuilder).
 public class VRDrawing : MonoBehaviour
 {
     public Transform brushTransform;
     public Material paintMaterial;
     public Color brushColor = new Color(1f, 0.5f, 0f, 1f);
+    [Tooltip("Half the brush width in meters at full trigger press.")]
     public float brushWidth = 0.01f;
 
-    private GameObject currentStrokeObj;
-    private Mesh frontMesh, backMesh;
-    private List<Vector3> frontVerts = new List<Vector3>();
-    private List<int> frontIndices = new List<int>();
-    private List<Vector3> backVerts = new List<Vector3>();
-    private List<int> backIndices = new List<int>();
-    private bool isDrawing;
-    private int strokeCount;
+    [Header("Brush")]
+    [Tooltip("Thumbstick left/right cycles through these colors. The first one should match the starting brush color.")]
+    public Color[] palette =
+    {
+        new Color(1f, 0.5f, 0f, 1f),     // orange
+        new Color(0f, 0.85f, 1f, 1f),    // cyan
+        new Color(1f, 0.2f, 0.7f, 1f),   // magenta
+        new Color(0.55f, 1f, 0.2f, 1f),  // lime
+        new Color(1f, 0.9f, 0.1f, 1f),   // yellow
+        new Color(0.6f, 0.4f, 1f, 1f),   // violet
+        new Color(1f, 1f, 1f, 1f),       // white
+    };
+    public float minBrushWidth = 0.003f;
+    public float maxBrushWidth = 0.03f;
+    [Tooltip("How much the trigger press changes the width. 0 = always full width, 1 = light press is very thin.")]
+    [Range(0f, 1f)] public float pressureEffect = 0.6f;
+    [Tooltip("0 = raw hand position, closer to 1 = smoother lines.")]
+    [Range(0f, 0.9f)] public float smoothing = 0.55f;
+    [Tooltip("Corners of the round stroke cross-section.")]
+    [Range(3, 16)] public int roundness = 8;
+    [Tooltip("Strokes shorter than this (meters) are thrown away, so an accidental tap does not start the animation steps.")]
+    public float minStrokeLength = 0.04f;    [Tooltip("Small dot at the brush tip that shows the current color and size.")]
+    public bool showBrushCursor = true;
+    [Tooltip("Lighting while drawing and after.")]
+    public bool lit = true;
+
     public bool isMenuOpen = false;
     public Transform artworkParent;
     public GameObject leftControllerVisual;
@@ -25,10 +47,28 @@ public class VRDrawing : MonoBehaviour
     InputDevice rightController;
     GestureRecorder recorder;
 
+    GameObject currentStrokeObj;
+    Mesh currentMesh;
+    StrokeMeshBuilder builder;
+    bool isDrawing;
+    int strokeCount;
+
+    readonly List<GameObject> strokes = new List<GameObject>();
+    int paletteIndex;
+    bool prevB, prevMenu, stickXArmed = true;
+    float stickTimer;
+    float noControllerTimer;
+    bool noControllerShown;
+    GameObject cursor;
+    Material cursorMat;
+
     void Start()
     {
         rightController = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
         recorder = GetComponent<GestureRecorder>();
+        if (recorder == null || recorder.useGuidePanel)
+            GuidePanel.Create();
+        RefreshGuide();
     }
 
     void Update()
@@ -37,11 +77,159 @@ public class VRDrawing : MonoBehaviour
             rightController = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
 
         rightController.TryGetFeatureValue(CommonUsages.triggerButton, out bool triggerPressed);
+        rightController.TryGetFeatureValue(CommonUsages.trigger, out float triggerValue);
+        rightController.TryGetFeatureValue(CommonUsages.secondaryButton, out bool b);
+        rightController.TryGetFeatureValue(CommonUsages.primary2DAxis, out Vector2 stick);
 
-        if (triggerPressed && !isDrawing && !recorder.IsRecording && !isMenuOpen) StartStroke();
+        bool busy = recorder != null && recorder.IsRecording;
+
+        UpdateControllerMessage(busy);
+
+        if (isMenuOpen != prevMenu)
+        {
+            prevMenu = isMenuOpen;
+            if (!busy) RefreshGuide();
+        }
+
+        if (triggerPressed && !isDrawing && !busy && !isMenuOpen) StartStroke();
         else if (!triggerPressed && isDrawing) EndStroke();
 
-        if (isDrawing) UpdateStroke();
+        if (isDrawing) UpdateStroke(triggerValue);
+        else if (!busy && !isMenuOpen) HandleIdleControls(b, stick);
+        else stickXArmed = false;
+
+        prevB = b;
+        UpdateCursor(busy);
+    }
+
+    // ---------- controller missing ----------
+
+    bool ControllerTracked()
+    {
+        if (!rightController.isValid) return false;
+        if (rightController.TryGetFeatureValue(CommonUsages.isTracked, out bool tracked)) return tracked;
+        return true;
+    }
+
+    void UpdateControllerMessage(bool busy)
+    {
+        if (GestureRecorder.DebugInput || ControllerTracked())
+        {
+            noControllerTimer = 0f;
+            if (noControllerShown)
+            {
+                noControllerShown = false;
+                if (!busy) RefreshGuide();
+            }
+            return;
+        }
+        noControllerTimer += Time.unscaledDeltaTime;
+        if (!noControllerShown && noControllerTimer > 1.5f && !busy && !isDrawing)
+        {
+            noControllerShown = true;
+            if (recorder == null || recorder.useGuidePanel) GuidePanel.Create().ShowNoController();
+        }
+    }
+
+    // ---------- idle controls: color, size, undo ----------
+
+    void HandleIdleControls(bool b, Vector2 stick)
+    {
+        if (b && !prevB) UndoLast();
+
+        // Left/right: one color step per flick. Re-arms when the stick comes back to the middle.
+        if (Mathf.Abs(stick.x) < 0.3f) stickXArmed = true;
+        if (stickXArmed && Mathf.Abs(stick.x) > 0.7f && Mathf.Abs(stick.x) > Mathf.Abs(stick.y))
+        {
+            stickXArmed = false;
+            StepColor(stick.x > 0f ? 1 : -1);
+        }
+
+        // Up/down: brush size, repeats while held.
+        stickTimer -= Time.unscaledDeltaTime;
+        if (Mathf.Abs(stick.y) > 0.6f && Mathf.Abs(stick.y) > Mathf.Abs(stick.x) && stickTimer <= 0f)
+        {
+            brushWidth = Mathf.Clamp(brushWidth + Mathf.Sign(stick.y) * 0.001f, minBrushWidth, maxBrushWidth);
+            stickTimer = 0.1f;
+            RefreshGuide();
+        }
+    }
+
+    void StepColor(int dir)
+    {
+        if (palette == null || palette.Length == 0) return;
+        paletteIndex = (paletteIndex + dir + palette.Length) % palette.Length;
+        brushColor = palette[paletteIndex];
+        rightController.SendHapticImpulse(0, 0.2f, 0.04f);
+        RefreshGuide();
+    }
+
+    public void UndoLast()
+    {
+        strokes.RemoveAll(s => s == null);
+        if (strokes.Count == 0)
+        {
+            Toast("Nothing to undo");
+            return;
+        }
+        var last = strokes[strokes.Count - 1];
+        strokes.RemoveAt(strokes.Count - 1);
+        Destroy(last);
+        rightController.SendHapticImpulse(0, 0.5f, 0.08f);
+        Toast("Undid last stroke");
+        RefreshGuide();
+    }
+
+    // Shows the idle screen (color, size, stroke count, what the buttons do).
+    public void RefreshGuide()
+    {
+        if (recorder != null && !recorder.useGuidePanel) return;
+        var g = GuidePanel.Create();
+        strokes.RemoveAll(s => s == null);
+        g.ShowIdle(brushColor, brushWidth, strokes.Count, isMenuOpen);
+    }
+
+    void Toast(string message)
+    {
+        if (GuidePanel.Instance != null) GuidePanel.Instance.Toast(message);
+    }
+
+    // ---------- brush cursor ----------
+
+    void UpdateCursor(bool hide)
+    {
+        if (!showBrushCursor || brushTransform == null)
+        {
+            if (cursor != null) cursor.SetActive(false);
+            return;
+        }
+        bool photoMode = GuidePanel.Instance != null && GuidePanel.Instance.HiddenByUser;
+        bool visible = !hide && !isMenuOpen && !photoMode && brushTransform.gameObject.activeInHierarchy
+                       && StrokeInfo.Finite(brushTransform.position);
+        if (cursor == null)
+        {
+            if (!visible) return;
+            cursor = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            cursor.name = "BrushCursor";
+            var col = cursor.GetComponent<Collider>();
+            if (col != null) Destroy(col);
+            cursorMat = new Material(Shader.Find("Sprites/Default"));
+            cursor.GetComponent<MeshRenderer>().material = cursorMat;
+        }
+        cursor.SetActive(visible);
+        if (!visible) return;
+        cursor.transform.position = brushTransform.position;
+        cursor.transform.localScale = Vector3.one * (brushWidth * 2f);
+        cursorMat.color = brushColor;
+    }
+
+    // ---------- drawing ----------
+
+    float PressureWidth(float triggerValue)
+    {
+        // The trigger counts as pressed from about half way, so map 0.4..1 to thin..full.
+        float p = Mathf.Clamp01((triggerValue - 0.4f) / 0.6f);
+        return brushWidth * Mathf.Lerp(1f - pressureEffect, 1f, p);
     }
 
     void StartStroke()
@@ -50,71 +238,70 @@ public class VRDrawing : MonoBehaviour
         currentStrokeObj = new GameObject("Stroke " + strokeCount);
         if (artworkParent != null)
             currentStrokeObj.transform.SetParent(artworkParent, false);
+        strokes.Add(currentStrokeObj);
 
-        var frontObj = new GameObject("Front", typeof(MeshFilter), typeof(MeshRenderer));
-        frontObj.transform.SetParent(currentStrokeObj.transform, false);
-        var frontMat = new Material(paintMaterial);
-        frontMat.color = brushColor;
-        frontMat.SetColor("_BaseColor", brushColor);
-        frontObj.GetComponent<MeshRenderer>().material = frontMat;
-        frontMesh = frontObj.GetComponent<MeshFilter>().mesh;
-        frontMesh.MarkDynamic();
+        var body = new GameObject("Body", typeof(MeshFilter), typeof(MeshRenderer));
+        body.transform.SetParent(currentStrokeObj.transform, false);
+        var mat = new Material(paintMaterial);
+        mat.color = brushColor;
+        mat.SetColor("_BaseColor", brushColor);
+        mat.SetFloat("_Lighting", lit ? 1f : 0f);
+        body.GetComponent<MeshRenderer>().material = mat;
+        currentMesh = body.GetComponent<MeshFilter>().mesh;
+        currentMesh.MarkDynamic();
 
-        var backObj = new GameObject("Back", typeof(MeshFilter), typeof(MeshRenderer));
-        backObj.transform.SetParent(currentStrokeObj.transform, false);
-        backObj.GetComponent<MeshRenderer>().material = frontMat;
-        backMesh = backObj.GetComponent<MeshFilter>().mesh;
-        backMesh.MarkDynamic();
-
-        frontVerts.Clear(); frontIndices.Clear();
-        backVerts.Clear(); backIndices.Clear();
+        builder = new StrokeMeshBuilder { smoothing = smoothing, sides = roundness };
     }
 
-    void UpdateStroke()
+    void UpdateStroke(float triggerValue)
     {
-        Vector3 left = brushTransform.position + brushTransform.right * -brushWidth;
-        Vector3 right = brushTransform.position + brushTransform.right * brushWidth;
-
-        frontVerts.Add(left); frontVerts.Add(right);
-        backVerts.Add(left); backVerts.Add(right);
-
-        if (frontVerts.Count >= 4)
-        {
-            int v0 = frontVerts.Count - 4, v1 = v0 + 1, v2 = v0 + 2, v3 = v0 + 3;
-
-            frontIndices.AddRange(new[] { v0, v2, v3, v0, v3, v1 });
-            backIndices.AddRange(new[] { v0, v3, v2, v0, v1, v3 });
-
-            frontMesh.Clear();
-            frontMesh.SetVertices(frontVerts);
-            frontMesh.SetIndices(frontIndices, MeshTopology.Triangles, 0);
-            frontMesh.RecalculateNormals();
-
-            backMesh.Clear();
-            backMesh.SetVertices(backVerts);
-            backMesh.SetIndices(backIndices, MeshTopology.Triangles, 0);
-            backMesh.RecalculateNormals();
-        }
+        var root = currentStrokeObj.transform;
+        if (!StrokeInfo.Finite(brushTransform.position)) return;
+        Vector3 local = root.InverseTransformPoint(brushTransform.position);
+        Vector3 up = root.InverseTransformDirection(brushTransform.up);
+        if (builder.AddSample(local, up, PressureWidth(triggerValue)) && builder.Count >= 2)
+            builder.Build(currentMesh);
     }
 
     void EndStroke()
     {
         isDrawing = false;
+
+        // An accidental tap makes a tiny stroke. Throw it away instead of asking the user to animate it.
+        if (builder == null || builder.Length < minStrokeLength || builder.Count < 4)
+        {
+            strokes.Remove(currentStrokeObj);
+            Destroy(currentStrokeObj);
+            Toast("Too short. Hold the trigger and draw a longer line.");
+            return;
+        }
+
+        var info = currentStrokeObj.AddComponent<StrokeInfo>();
+        info.centerline = new List<Vector3>(builder.Points);
+        info.length = builder.Length;
+        info.closed = StrokeInfo.IsLoop(info.centerline, info.length);
+        builder.Build(currentMesh, info.closed);
+
         strokeCount++;
-        recorder.StartRecording(currentStrokeObj);
+        if (recorder != null) recorder.StartRecording(currentStrokeObj);
     }
+
     public void DeleteAll()
     {
         if (artworkParent == null) return;
         foreach (Transform child in artworkParent)
             Destroy(child.gameObject);
+        strokes.Clear();
         strokeCount = 0;
+        Toast("Cleared all strokes");
+        RefreshGuide();
     }
-    
 
+    // Hooked to the passthrough toggle in the hand menu. Keep this method and its name.
     public void OnPassthroughToggled(bool passthroughOn)
     {
-        leftControllerVisual.SetActive(!passthroughOn);
-        rightControllerVisual.SetActive(!passthroughOn);
+        if (leftControllerVisual != null) leftControllerVisual.SetActive(!passthroughOn);
+        if (rightControllerVisual != null) rightControllerVisual.SetActive(!passthroughOn);
+        Toast(passthroughOn ? "Passthrough on" : "Passthrough off");
     }
 }

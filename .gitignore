@@ -78,3 +78,20 @@ Assets/_Recovery/0.unity
 Assets/_Recovery/0.unity.meta
 Assets/Scripts/StrokeWave.shadergraph
 Assets/Scripts/StrokeWave.shadergraph.meta
+
+# graphify knowledge graph output
+graphify-out/
+
+# private working notes (poster plan, drafts, project context)
+docs/
+LIVING_STROKES_CONTEXT.md
+
+# private research notes and papers
+research/
+
+# Demo frame captures (GardenCapture)
+/Captures/
+
+# Local experiments (attachments, garden demo), not part of the base app
+/Assets/Experiments/
+/Assets/Experiments.meta
