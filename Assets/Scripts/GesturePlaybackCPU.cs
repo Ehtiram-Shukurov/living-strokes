@@ -86,7 +86,9 @@ public class GesturePlaybackCPU : MonoBehaviour
     void Update()
     {
         if (offsets == null) return;
-        float time = Time.timeSinceLevelLoad * Speed;
+        // Same clock as the shader.
+        var playback = GetComponent<GesturePlayback>();
+        float time = playback != null ? playback.PlaybackPhase : Time.time * Speed;
         if (shake != null && shakeFrames > 0)
         {
             foreach (var t in targets)

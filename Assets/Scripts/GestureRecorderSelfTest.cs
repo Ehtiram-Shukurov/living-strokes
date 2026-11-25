@@ -68,6 +68,86 @@ public class GestureRecorderSelfTest : MonoBehaviour
         return stroke.GetComponentInChildren<MeshRenderer>().material.GetFloat(prop);
     }
 
+    // Loop position the shader is using right now (same formula as the shader; properties it lacks read as 0).
+    static float ShaderPhase(Material m)
+    {
+        return m.GetFloat("_StartPhase") + (Time.time - m.GetFloat("_ClockStart")) * m.GetFloat("_Speed");
+    }
+
+    // Vertices the shader can move outside the box Unity uses to decide whether the stroke is on screen.
+    static int VerticesOutsideBounds(GameObject stroke, GesturePlayback pb)
+    {
+        var filter = stroke.GetComponentInChildren<MeshFilter>();
+        Bounds box = stroke.GetComponentInChildren<MeshRenderer>().localBounds;
+        box.Expand(0.001f);
+        var verts = filter.sharedMesh.vertices;
+        var uvs = filter.sharedMesh.uv;
+        int outside = 0;
+        foreach (var mode in GesturePlayback.Styles)
+            for (int k = 0; k < 24; k++)
+                for (int i = 0; i < verts.Length; i++)
+                    if (!box.Contains(verts[i] + pb.MotionAt(mode, uvs[i].x, k / 24f) * (1f + GesturePlayback.Variation))) outside++;
+        return outside;
+    }
+
+    static int MotionTextures()
+    {
+        int n = 0;
+        foreach (var t in Resources.FindObjectsOfTypeAll<Texture2D>())
+            if (t.height == 1 && t.format == TextureFormat.RGBAFloat) n++;
+        return n;
+    }
+
+    static int StrokeMaterials()
+    {
+        int n = 0;
+        foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
+            if (m.shader != null && m.shader.name == "Custom/LivingStroke_GPU") n++;
+        return n;
+    }
+
+    IEnumerator CheckGlitches(GameObject open, GameObject circle)
+    {
+        var pb = open.GetComponent<GesturePlayback>();
+        var ring = circle.GetComponent<GesturePlayback>();
+        if (pb == null || ring == null) { Check(false, "strokes for the glitch checks exist"); yield break; }
+
+        int outside = VerticesOutsideBounds(open, pb);
+        Check(outside == 0, "the moving stroke stays inside its bounds (" + outside + " vertex samples outside)");
+
+        float gap = 0f;
+        for (int k = 0; k < 40; k++)
+            gap = Mathf.Max(gap, (ring.MotionAt(StrokeMotionMode.Wave, 0f, k / 40f) - ring.MotionAt(StrokeMotionMode.Wave, 1f, k / 40f)).magnitude);
+        Check(gap < 0.005f, "Wave on a circle meets itself at the join (gap " + gap.ToString("0.000") + " m)");
+
+        var mat = open.GetComponentInChildren<MeshRenderer>().material;
+        float phaseBefore = ShaderPhase(mat);
+        pb.SetSpeed(pb.Speed * 1.25f);
+        float jump = Mathf.Abs(ShaderPhase(mat) - phaseBefore);
+        Check(jump < 0.01f, "changing speed does not jump the loop (jumped " + jump.ToString("0.000") + " cycles)");
+
+        var path = SyntheticGestures.Generate(0, 120, 0.2f);
+        yield return null;
+        int textures = MotionTextures(), materials = StrokeMaterials();
+        for (int i = 0; i < 5; i++) pb.Init(path, StrokeMotionMode.Rope, 1f);
+        yield return null;
+        Check(MotionTextures() == textures, "recording again frees the old textures (" + (MotionTextures() - textures) + " extra after 5 takes)");
+        Check(StrokeMaterials() == materials, "recording again makes no extra materials (" + (StrokeMaterials() - materials) + " extra after 5 takes)");
+
+        materials = StrokeMaterials();
+        var trail = new RecordingTrail(open, Color.white, 0.003f);
+        trail.Destroy();
+        yield return null;
+        Check(StrokeMaterials() == materials, "the recording trail frees its material (" + (StrokeMaterials() - materials) + " extra)");
+
+        textures = MotionTextures(); materials = StrokeMaterials();
+        Destroy(open);
+        yield return null;
+        yield return null;
+        Check(MotionTextures() == textures - 2, "deleting a stroke frees its two textures (" + (textures - MotionTextures()) + " freed)");
+        Check(StrokeMaterials() < materials, "deleting a stroke frees its material (" + (materials - StrokeMaterials()) + " freed)");
+    }
+
     IEnumerator Start()
     {
         float oldMax = recorder.recordDuration;
@@ -212,6 +292,8 @@ public class GestureRecorderSelfTest : MonoBehaviour
         }
         yield return Press(Trigger);
         yield return new WaitForSeconds(1.2f);
+
+        yield return CheckGlitches(stroke, circle);
 
         recorder.recordDuration = oldMax;
         GestureRecorder.DebugInput = false;

@@ -499,7 +499,12 @@ class RecordingTrail
 
     public void Destroy()
     {
-        if (go != null) Object.Destroy(go);
+        if (go != null)
+        {
+            var mat = go.GetComponent<MeshRenderer>().sharedMaterial;
+            if (mat != null) Object.Destroy(mat);
+            Object.Destroy(go);
+        }
         if (mesh != null) Object.Destroy(mesh);
     }
 }

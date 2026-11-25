@@ -5,6 +5,9 @@ Shader "Custom/LivingStroke_GPU"
         _BaseColor ("Base Color", Color) = (1,1,1,1)
         _MotionTex ("Motion Texture (Float)", 2D) = "black" {}
         _Speed ("Playback Speed", Float) = 0.2
+        // Loop position = _StartPhase + (time - _ClockStart) * _Speed, so a speed change does not jump.
+        _ClockStart ("Playback Start Time", Float) = 0
+        _StartPhase ("Playback Start Phase", Float) = 0
         _WaveDensity ("Wave Density", Float) = 1.0
         _Amplitude ("Gesture Amplitude", Float) = 1.0
         // Delay shape along the stroke. 1 = linear. Above 1 = delay grows toward the end.
@@ -66,6 +69,8 @@ Shader "Custom/LivingStroke_GPU"
             CBUFFER_START(UnityPerMaterial)
                 half4 _BaseColor;
                 float _Speed;
+                float _ClockStart;
+                float _StartPhase;
                 float _WaveDensity;
                 float _Amplitude;
                 float _DelayPower;
@@ -116,7 +121,7 @@ Shader "Custom/LivingStroke_GPU"
                 UNITY_TRANSFER_INSTANCE_ID(IN, OUT);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(OUT);
 
-                float timeOffset = _Time.y * _Speed;
+                float timeOffset = _StartPhase + (_Time.y - _ClockStart) * _Speed;
                 // Slight drift between cycles so the loop does not look like a recording on repeat.
                 float vary = 1.0 + _Variation * sin(timeOffset * 6.2831853 * 0.37 + 1.3);
                 timeOffset += _Variation * 0.04 * sin(timeOffset * 6.2831853 * 0.23);

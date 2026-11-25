@@ -77,6 +77,14 @@ public class GesturePlayback : MonoBehaviour
     public float GestureSpeed { get; private set; }      // loops per second for Pulse and Wave (from the hand path)
     float speedFactor = 1f;                              // thumbstick faster/slower, applied to every style
 
+    // The loop position is kept as "phase at clockStart, plus time since then", so changing speed does not jump.
+    float clockStart, startPhase;
+    public float PlaybackPhase { get { return startPhase + (Time.time - clockStart) * Speed; } }
+
+    // Created by this component, so it has to destroy them: Unity does not free them with the stroke.
+    Texture2D motionTex, rotTex, shakeTex;
+    readonly List<Material> ownMaterials = new List<Material>();
+
     // ---------- style parameters ----------
 
     public void Parameters(StrokeMotionMode mode, out float density, out float power, out int envelope, out float amplitude, out bool rigid)
@@ -91,6 +99,8 @@ public class GesturePlayback : MonoBehaviour
             case StrokeMotionMode.Rope: density = RopeDelay; power = 1f; break;
             default:
                 density = (FaithfulScale && StrokeLength > 0f) ? Mathf.Clamp(StrokeLength / Mathf.Max(WaveWavelength, 0.05f), 0.3f, 2f) : 1f;
+                // On a ring both sides of the join must play the same moment, so a whole number of copies has to fit.
+                if (IsClosed) density = Mathf.Max(1, Mathf.RoundToInt(density));
                 power = 1f;
                 break;
         }
@@ -109,6 +119,7 @@ public class GesturePlayback : MonoBehaviour
     {
         if (mode == StrokeMotionMode.Rope) return IsClosed ? 5 : (RopeAnchorAtStart ? 3 : 4);
         if (FaithfulScale && mode == StrokeMotionMode.Pulse) return 2;
+        if (mode == StrokeMotionMode.Wave && IsClosed && !AnchoredEnds) return 2;   // a ring has no ends to damp
         return AnchoredEnds ? 1 : 0;
     }
 
@@ -152,6 +163,8 @@ public class GesturePlayback : MonoBehaviour
         shakeFrames = 0;
         speedFactor = 1f;
         Speed = NaturalSpeed(mode);
+        clockStart = Time.time;     // a new take plays from its beginning
+        startPhase = 0f;
 
         for (int i = 0; i < n; i++)
         {
@@ -172,10 +185,12 @@ public class GesturePlayback : MonoBehaviour
         PinFar = RopePinFarEnd;
         Paused = false;
 
-        var motionTex = new Texture2D(n, 1, TextureFormat.RGBAFloat, false);
+        if (motionTex != null) Destroy(motionTex);
+        if (rotTex != null) Destroy(rotTex);
+        motionTex = new Texture2D(n, 1, TextureFormat.RGBAFloat, false);
         motionTex.wrapMode = TextureWrapMode.Repeat;
         motionTex.filterMode = FilterMode.Bilinear;
-        var rotTex = new Texture2D(n, 1, TextureFormat.RGBAFloat, false);
+        rotTex = new Texture2D(n, 1, TextureFormat.RGBAFloat, false);
         rotTex.wrapMode = TextureWrapMode.Repeat;
         rotTex.filterMode = FilterMode.Bilinear;
         for (int i = 0; i < n; i++)
@@ -191,19 +206,20 @@ public class GesturePlayback : MonoBehaviour
 
         foreach (var r in GetComponentsInChildren<MeshRenderer>())
         {
-            Material mat = new Material(r.material);
+            Material mat = r.material;     // this renderer's own copy, made once
+            if (!ownMaterials.Contains(mat)) ownMaterials.Add(mat);
             mat.SetTexture("_MotionTex", motionTex);
             mat.SetTexture("_RotTex", rotTex);
             mat.SetVector("_Pivot", Pivot);
-            mat.SetFloat("_Speed", Speed);
+            SetClock(mat);
             mat.SetFloat("_Lighting", Lighting ? 1f : 0f);
             mat.SetFloat("_Variation", Variation);
             mat.SetFloat("_GrabU", GrabU);
             mat.SetFloat("_PinFar", PinFar ? 1f : 0f);
             mat.SetFloat("_PingPong", PingPong ? 1f : 0f);
             ApplyToMaterial(mat, density, power, envelope, amplitude, rigid);
-            r.material = mat;
         }
+        SetMotionBounds();
 
         var oldCpu = GetComponent<GesturePlaybackCPU>();
         if (oldCpu != null) Destroy(oldCpu);
@@ -230,7 +246,8 @@ public class GesturePlayback : MonoBehaviour
         shakeData = data;
         shakeFrames = frames;
         ShakeDuration = duration;
-        var tex = new Texture2D(StrokeShaker.Nodes, frames, TextureFormat.RGBAFloat, false);
+        if (shakeTex != null) Destroy(shakeTex);
+        var tex = shakeTex = new Texture2D(StrokeShaker.Nodes, frames, TextureFormat.RGBAFloat, false);
         tex.wrapMode = TextureWrapMode.Repeat;
         tex.filterMode = FilterMode.Bilinear;
         for (int f = 0; f < frames; f++)
@@ -247,7 +264,42 @@ public class GesturePlayback : MonoBehaviour
         }
         var cpu = GetComponent<GesturePlaybackCPU>();
         if (cpu != null) cpu.SetShake(data, frames);
+        SetMotionBounds();
         SetMode(Mode);
+    }
+
+    void SetClock(Material mat)
+    {
+        mat.SetFloat("_ClockStart", clockStart);
+        mat.SetFloat("_StartPhase", startPhase);
+        mat.SetFloat("_Speed", Speed);
+    }
+
+    // The shader moves vertices outside the resting mesh. Unity skips drawing a stroke whose box is off screen, so the
+    // box has to cover everywhere any style can take it.
+    void SetMotionBounds()
+    {
+        float reach = 0f;
+        foreach (var o in Offsets) reach = Mathf.Max(reach, o.magnitude);
+        float amplitude = 0f;
+        foreach (var style in Styles) amplitude = Mathf.Max(amplitude, AmplitudeFor(style));
+        reach *= amplitude;
+        if (HasShake)
+            foreach (var d in shakeData) reach = Mathf.Max(reach, d.magnitude);
+        reach *= 1f + Variation;
+
+        foreach (var r in GetComponentsInChildren<MeshRenderer>())
+        {
+            var filter = r.GetComponent<MeshFilter>();
+            if (filter == null || filter.sharedMesh == null) continue;
+            Mesh mesh = filter.sharedMesh;
+            Bounds box = mesh.bounds;
+            box.Expand(2f * reach);                       // Rope, Wave, Shake: points are displaced
+            float radius = 0f;                            // Pulse: the stroke turns around its pivot
+            foreach (var v in mesh.vertices) radius = Mathf.Max(radius, (v - Pivot).magnitude);
+            box.Encapsulate(new Bounds(Pivot, Vector3.one * (2f * radius)));
+            r.localBounds = box;
+        }
     }
 
     void ApplyToMaterial(Material mat, float density, float power, int envelope, float amplitude, bool rigid)
@@ -305,7 +357,7 @@ public class GesturePlayback : MonoBehaviour
         displacement = Vector3.zero;
         rotation = Quaternion.identity;
         if (Paused || Offsets == null) return false;
-        float t = Time.timeSinceLevelLoad * Speed;
+        float t = PlaybackPhase;
         float vary = 1f + Variation * Mathf.Sin(t * 6.2831853f * 0.37f + 1.3f);
         t += Variation * 0.04f * Mathf.Sin(t * 6.2831853f * 0.23f);
         if (Mode == StrokeMotionMode.Shake && HasShake)
@@ -495,9 +547,11 @@ public class GesturePlayback : MonoBehaviour
 
     void ApplySpeed()
     {
+        startPhase = PlaybackPhase;     // where the loop is now, at the old speed
+        clockStart = Time.time;
         Speed = NaturalSpeed(Mode) * speedFactor;
         foreach (var r in GetComponentsInChildren<MeshRenderer>())
-            r.material.SetFloat("_Speed", Speed);
+            SetClock(r.material);
         var cpu = GetComponent<GesturePlaybackCPU>();
         if (cpu != null) cpu.Speed = Speed;
     }
@@ -554,6 +608,11 @@ public class GesturePlayback : MonoBehaviour
     {
         var cpu = GetComponent<GesturePlaybackCPU>();
         if (cpu != null) Destroy(cpu);
+        if (motionTex != null) Destroy(motionTex);
+        if (rotTex != null) Destroy(rotTex);
+        if (shakeTex != null) Destroy(shakeTex);
+        foreach (var m in ownMaterials)
+            if (m != null) Destroy(m);
     }
 
     // ---------- for export and analysis ----------
