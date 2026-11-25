@@ -55,7 +55,7 @@ public class VRDrawing : MonoBehaviour
 
     readonly List<GameObject> strokes = new List<GameObject>();
     int paletteIndex;
-    bool prevB, prevMenu, stickXArmed = true;
+    bool prevB, prevMenu, prevStickClick, stickXArmed = true;
     float stickTimer;
     float noControllerTimer;
     bool noControllerShown;
@@ -83,6 +83,7 @@ public class VRDrawing : MonoBehaviour
 
         bool busy = recorder != null && recorder.IsRecording;
 
+        UpdateLightSwitch();
         UpdateControllerMessage(busy);
 
         if (isMenuOpen != prevMenu)
@@ -100,6 +101,19 @@ public class VRDrawing : MonoBehaviour
 
         prevB = b;
         UpdateCursor(busy);
+    }
+
+    // Right thumbstick click switches the travelling light. Ignored with the left one (both start the benchmark).
+    void UpdateLightSwitch()
+    {
+        rightController.TryGetFeatureValue(CommonUsages.primary2DAxisClick, out bool click);
+        InputDevices.GetDeviceAtXRNode(XRNode.LeftHand).TryGetFeatureValue(CommonUsages.primary2DAxisClick, out bool left);
+        if (click && !prevStickClick && !left && recorder != null)
+        {
+            recorder.SetLight(!recorder.travellingLight);
+            Toast(recorder.travellingLight ? "Travelling light on" : "Travelling light off");
+        }
+        prevStickClick = click;
     }
 
     // ---------- controller missing ----------

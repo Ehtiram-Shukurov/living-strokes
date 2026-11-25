@@ -126,6 +126,76 @@ public class GestureRecorderSelfTest : MonoBehaviour
     // thinnest the tube gets compared with how it was drawn.
     // This holds as long as the movement does not fold the line back over itself (points sliding along the stroke farther
     // than their spacing). Wave does that with large movements, so it is checked with a 10 cm one.
+    // A new stroke can take the last saved movement with one press.
+    IEnumerator CheckSameAsLast(Material mat)
+    {
+        var first = StrokeFactory.Build("SelfTestSource", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 1.6f, 1.5f));
+        recorder.StartRecording(first);
+        yield return HoldTrigger(0.8f);
+        yield return WaitTitle("Style:");
+        yield return Press(Trigger);
+        yield return new WaitForSeconds(1.2f);
+
+        var second = StrokeFactory.Build("SelfTestCopy", mat, 60, 0.3f, 0.01f, null, new Vector3(0.6f, 1.6f, 1.5f));
+        recorder.StartRecording(second);
+        yield return WaitTitle("Hold the trigger and move");
+        yield return Press(A);
+        yield return new WaitForSeconds(1f);
+        var a = first.GetComponent<GesturePlayback>();
+        var b = second.GetComponent<GesturePlayback>();
+        Check(!recorder.IsRecording && a != null && b != null, "A gives the new stroke a movement in one press");
+        if (a == null || b == null) yield break;
+        bool same = a.Offsets.Length == b.Offsets.Length;
+        for (int i = 0; same && i < a.Offsets.Length; i++) same = (a.Offsets[i] - b.Offsets[i]).sqrMagnitude < 1e-8f;
+        Check(same && a.Mode == b.Mode && Mathf.Abs(a.Speed - b.Speed) < 0.001f, "it is the same movement, style and speed");
+        float behind = a.PlaybackPhase - b.PlaybackPhase;
+        Check(Mathf.Abs(behind - 0.6f * recorder.sameMovementLag) < 0.01f, "the farther stroke plays it later (" + behind.ToString("0.00") + " of a loop)");
+    }
+
+    static System.Collections.Generic.List<Vector3> Flick()
+    {
+        var path = new System.Collections.Generic.List<Vector3>();
+        for (int i = 0; i < 120; i++)
+        {
+            float t = i / 119f;
+            float x = (t - 0.3f) / 0.08f;
+            path.Add(new Vector3(0f, 0.15f * Mathf.Exp(-x * x), 0f));
+        }
+        return path;
+    }
+
+    // The light must travel along the stroke with the movement, and stay off for a steady one.
+    void CheckLight(Material mat)
+    {
+        var stroke = StrokeFactory.Build("SelfTestLight", mat, 60, 0.4f, 0.01f, null, new Vector3(0f, 0.4f, 1.5f));
+        var pb = stroke.AddComponent<GesturePlayback>();
+        pb.Init(Flick(), StrokeMotionMode.Rope, 1.5f);
+        System.Func<float, float> brightestAt = u =>
+        {
+            float best = 0f, when = 0f;
+            for (int k = 0; k < 400; k++)
+            {
+                float value = pb.LightAt(StrokeMotionMode.Rope, u, k / 400f);
+                if (value > best) { best = value; when = k / 400f; }
+            }
+            return when;
+        };
+        float later = Mathf.Repeat(brightestAt(0.9f) - brightestAt(0.5f), 1f);
+        Check(Mathf.Abs(later - 0.4f * GesturePlayback.RopeDelay) < 0.02f, "the light reaches the far part later (" + later.ToString("0.00") + " of a loop)");
+        Check(pb.LightAt(StrokeMotionMode.Rope, 0f, brightestAt(0.5f)) < 0.01f, "the still end does not light up");
+
+        pb.Init(SyntheticGestures.Generate(0, 120, 0.2f), StrokeMotionMode.Rope, 1.5f);
+        float most = 0f;
+        for (int k = 0; k < 100; k++) most = Mathf.Max(most, pb.LightAt(StrokeMotionMode.Rope, 1f, k / 100f));
+        Check(most < 0.1f, "a steady circle keeps the stroke its own color (most " + most.ToString("0.00") + ")");
+
+        bool was = recorder.travellingLight;
+        recorder.SetLight(false);
+        Check(Shader.GetGlobalFloat("_LivingLight") < 0.5f, "the light can be switched off");
+        recorder.SetLight(was);
+        Destroy(stroke);
+    }
+
     // Every triangle, end caps included, must face outward, or you can see into the tube.
     void CheckCaps(Material mat)
     {
@@ -400,6 +470,8 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return Press(Trigger);
         yield return new WaitForSeconds(1.2f);
 
+        yield return CheckSameAsLast(mat);
+        CheckLight(mat);
         CheckBending(mat);
         yield return CheckGlitches(stroke, circle);
 

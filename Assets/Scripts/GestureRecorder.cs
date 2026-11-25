@@ -5,7 +5,8 @@ using UnityEngine.XR;
 using TMPro;
 
 // Runs the steps after a stroke is drawn:
-//   1. Record        hold the trigger and move your hand, let go to stop. Grip = leave it still, B = delete it
+//   1. Record        hold the trigger and move your hand, let go to stop. Grip = leave it still, B = delete it,
+//                    A = give it the same movement as the last saved stroke
 //   2. Style         thumbstick left/right = style, thumbstick up/down = faster/slower, Trigger = save, Grip = record again
 // The same buttons mean the same thing everywhere: Trigger = yes, Grip = no or back, thumbstick = choose or adjust, B = undo.
 public class GestureRecorder : MonoBehaviour
@@ -54,6 +55,12 @@ public class GestureRecorder : MonoBehaviour
     [Range(0f, 0.5f)] public float loopVariation = 0.15f;
     [Tooltip("Auto = back and forth for a sweep (hand ended far from where it started), loop otherwise.")]
     public LoopShape loopShape = LoopShape.Auto;
+    [Header("Travelling light and reuse")]
+    [Tooltip("Parts of a stroke brighten while they play a fast part of your movement. Right thumbstick click switches it.")]
+    public bool travellingLight = true;
+    [Tooltip("Same movement as last: how far behind the source a stroke plays, in loops per meter between them.")]
+    public float sameMovementLag = 0.5f;
+
     [Header("Recording trail")]
     [Tooltip("Show a thin line where the controller has been while you record, so you can see the movement you are making.")]
     public bool showTrail = true;
@@ -71,6 +78,14 @@ public class GestureRecorder : MonoBehaviour
 
     [System.Flags]
     enum Btn { None = 0, Trigger = 1, Grip = 2, A = 4, B = 8, Left = 16, Right = 32, Up = 64, Down = 128 }
+
+    // The last saved take, for "Same movement as last".
+    List<Vector3> lastPositions;
+    List<Quaternion> lastRotations;
+    float lastSeconds;
+    StrokeMotionMode lastMode;
+    GesturePlayback lastSource;
+    Vector3 lastStart;
 
     InputDevice rightController;
     List<Vector3> recordedPositions;
@@ -111,8 +126,34 @@ public class GestureRecorder : MonoBehaviour
         GesturePlayback.ExportLabel = exportLabel;
     }
 
+    public void SetLight(bool on)
+    {
+        travellingLight = on;
+        Shader.SetGlobalFloat("_LivingLight", on ? 1f : 0f);
+    }
+
+    static Vector3 StartPoint(GameObject stroke)
+    {
+        var info = stroke.GetComponent<StrokeInfo>();
+        return info != null && info.centerline.Count > 0 ? stroke.transform.TransformPoint(info.centerline[0]) : stroke.transform.position;
+    }
+
+    // Gives the stroke the last saved movement. Strokes farther from the source play it a little later, so a group
+    // moves like one thing rather than in lockstep.
+    void ApplyLastMovement(GameObject stroke)
+    {
+        var playback = stroke.GetComponent<GesturePlayback>();
+        if (playback == null) playback = stroke.AddComponent<GesturePlayback>();
+        ApplyStrokeSettings();
+        playback.Init(lastPositions, lastMode, lastSeconds, lastRotations);
+        if (lastSource != null)
+            playback.FollowClock(lastSource.PlaybackPhase, lastSource.Speed,
+                                 Vector3.Distance(StartPoint(stroke), lastStart) * sameMovementLag);
+    }
+
     void Start()
     {
+        SetLight(travellingLight);
         rightController = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
 
         if (handTransform == null)
@@ -344,7 +385,13 @@ public class GestureRecorder : MonoBehaviour
 
         if (!Aborted && recordedPositions == null)
         {
-            if (pressed == Btn.B)
+            if (pressed == Btn.A)
+            {
+                ApplyLastMovement(stroke);
+                Haptic(0.4f, 0.2f);
+                Toast("Moves like the last one");
+            }
+            else if (pressed == Btn.B)
             {
                 yield return DoubleHaptic();
                 Destroy(stroke);
@@ -359,6 +406,7 @@ public class GestureRecorder : MonoBehaviour
             if (playback == null) playback = stroke.AddComponent<GesturePlayback>();
             ApplyStrokeSettings();
             playback.Init(recordedPositions, motionMode, recordedSeconds, recordedRotations, recordedPositions[0]);
+            var takeRotations = recordedRotations;
 
             // Step 2: choose the style and speed, then save or record again.
             while (!Aborted)
@@ -389,6 +437,7 @@ public class GestureRecorder : MonoBehaviour
                     {
                         ApplyStrokeSettings();
                         playback.Init(recordedPositions, motionMode, recordedSeconds, recordedRotations, recordedPositions[0]);
+                        takeRotations = recordedRotations;
                     }
                     else playback.ResumeMotion();   // went back: keep the previous movement
                 }
@@ -396,6 +445,12 @@ public class GestureRecorder : MonoBehaviour
                 {
                     Haptic(0.4f, 0.4f);
                     Toast("Saved. Draw your next stroke.");
+                    lastPositions = new List<Vector3>(playback.RawPositions);
+                    lastRotations = recordedRotations != null ? new List<Quaternion>(recordedRotations) : takeRotations;
+                    lastSeconds = playback.RecordedDuration;
+                    lastMode = playback.Mode;
+                    lastSource = playback;
+                    lastStart = StartPoint(stroke);
                     break;
                 }
             }
@@ -408,7 +463,7 @@ public class GestureRecorder : MonoBehaviour
 
     // Record the movement: hold the trigger, move, let go. The stroke stays still meanwhile, so you only see your own
     // movement. Pulse holds the stroke at the point nearest your hand when you start.
-    // firstTake: Grip keeps the stroke still and B deletes it. Otherwise Grip goes back to the style screen.
+    // firstTake: Grip keeps the stroke still, B deletes it, A reuses the last saved movement. Otherwise Grip goes back to the style screen.
     // Sets recordedPositions and recordedRotations; recordedPositions is null if no movement was recorded.
     IEnumerator RecordHold(bool firstTake)
     {
@@ -417,13 +472,19 @@ public class GestureRecorder : MonoBehaviour
         while (!Aborted)
         {
             ShowStillDot(motionMode == StrokeMotionMode.Rope);
-            if (firstTake)
+            bool canReuse = firstTake && lastPositions != null;
+            if (canReuse)
+                Say("STEP 1 OF 2", "Hold the trigger and move", "Show the stroke how to move.",
+                    GuideHint.Trigger("Hold and move"), GuideHint.A("Same as last"), GuideHint.Grip("Keep still"), GuideHint.B("Delete"));
+            else if (firstTake)
                 Say("STEP 1 OF 2", "Hold the trigger and move", "Show the stroke how to move.",
                     GuideHint.Trigger("Hold and move"), GuideHint.Grip("Keep still"), GuideHint.B("Delete"));
             else
                 Say("STEP 1 OF 2", "Hold the trigger and move", "Show the stroke its new movement.",
                     GuideHint.Trigger("Hold and move"), GuideHint.Grip("Back"));
-            yield return WaitFor(firstTake ? Btn.Trigger | Btn.Grip | Btn.B : Btn.Trigger | Btn.Grip);
+            Btn allowed = firstTake ? Btn.Trigger | Btn.Grip | Btn.B : Btn.Trigger | Btn.Grip;
+            if (canReuse) allowed |= Btn.A;
+            yield return WaitFor(allowed);
             if (Aborted || pressed != Btn.Trigger) yield break;
 
             var rawPos = new List<Vector3>();
@@ -515,6 +576,7 @@ class RecordingTrail
             mat.SetFloat("_Amplitude", 0f);
             mat.SetFloat("_RigidMode", 0f);
             mat.SetFloat("_ShakeMode", 0f);
+            mat.SetFloat("_LightRange", 0f);
             go.GetComponent<MeshRenderer>().sharedMaterial = mat;
         }
     }

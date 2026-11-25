@@ -82,6 +82,11 @@ public class GesturePlayback : MonoBehaviour
     public float PlaybackPhase { get { return startPhase + (Time.time - clockStart) * Speed; } }
 
     // Created by this component, so it has to destroy them: Unity does not free them with the stroke.
+    // Travelling light (same numbers the shader uses).
+    public float LightLow { get; private set; }
+    public float LightRange { get; private set; }
+    const float LightStep = 0.03f;
+
     Texture2D motionTex, rotTex, shakeTex;
     readonly List<Material> ownMaterials = new List<Material>();
 
@@ -176,6 +181,7 @@ public class GesturePlayback : MonoBehaviour
         for (int i = 0; i < n; i++)
             offsets[i] = transform.InverseTransformVector(worldOffsets[i] / maxDist);
         Offsets = offsets;
+        MeasureHandSpeed();
 
         var filters = GetComponentsInChildren<MeshFilter>();
         ReadStrokeShape(filters);
@@ -276,6 +282,52 @@ public class GesturePlayback : MonoBehaviour
         mat.SetFloat("_Speed", Speed);
     }
 
+    float HandSpeedAt(float x)
+    {
+        return (GesturePlaybackCPU.SampleSequence(Offsets, x, PingPong)
+              - GesturePlaybackCPU.SampleSequence(Offsets, x - LightStep, PingPong)).magnitude / LightStep;
+    }
+
+    // Light starts above the average speed, so a steady movement leaves the stroke its own color and only the fast
+    // parts of the recording light up.
+    void MeasureHandSpeed()
+    {
+        const int n = 240;
+        float sum = 0f, peak = 0f;
+        for (int i = 0; i < n; i++)
+        {
+            float s = HandSpeedAt(i / (float)n);
+            sum += s;
+            peak = Mathf.Max(peak, s);
+        }
+        LightLow = sum / n;
+        LightRange = peak > 0.01f ? Mathf.Max(peak - LightLow, 0.5f * peak) : 0f;
+    }
+
+    // How much light the point at u shows at loop phase timeOffset, 0 to 1 (without the cycle-to-cycle variation).
+    public float LightAt(StrokeMotionMode mode, float u, float timeOffset)
+    {
+        if (LightRange <= 0f || mode == StrokeMotionMode.Shake) return 0f;
+        Parameters(mode, out float density, out float power, out int envelope, out float amplitude, out bool rigid);
+        float time = timeOffset, strength = 1f;
+        if (!rigid)
+        {
+            GesturePlaybackCPU.Timing(u, density, power, envelope, GrabU, PinFar, out float delay, out strength);
+            time = timeOffset - delay;
+        }
+        return Mathf.Clamp01((HandSpeedAt(time) - LightLow) / LightRange) * Mathf.Clamp01(strength);
+    }
+
+    // Plays in step with another stroke, a given part of a loop behind it.
+    public void FollowClock(float sourcePhase, float sourceSpeed, float lag)
+    {
+        SetSpeed(sourceSpeed);
+        startPhase = sourcePhase - lag;
+        clockStart = Time.time;
+        foreach (var r in GetComponentsInChildren<MeshRenderer>())
+            SetClock(r.material);
+    }
+
     // The shader moves vertices outside the resting mesh. Unity skips drawing a stroke whose box is off screen, so the
     // box has to cover everywhere any style can take it.
     void SetMotionBounds()
@@ -311,6 +363,8 @@ public class GesturePlayback : MonoBehaviour
     {
         bool shake = Mode == StrokeMotionMode.Shake && HasShake;
         mat.SetFloat("_ShakeMode", (shake && !UseCpuBaseline) ? 1f : 0f);
+        mat.SetFloat("_LightLow", LightLow);
+        mat.SetFloat("_LightRange", LightRange);
         mat.SetFloat("_WaveDensity", density);
         mat.SetFloat("_DelayPower", power);
         mat.SetFloat("_EnvelopeMode", envelope);
@@ -342,6 +396,7 @@ public class GesturePlayback : MonoBehaviour
             r.material.SetFloat("_Amplitude", 0f);
             r.material.SetFloat("_RigidMode", 0f);
             r.material.SetFloat("_ShakeMode", 0f);
+            r.material.SetFloat("_LightRange", 0f);
         }
         var cpu = GetComponent<GesturePlaybackCPU>();
         if (cpu != null) cpu.enabled = false;

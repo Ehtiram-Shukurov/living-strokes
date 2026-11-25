@@ -186,6 +186,14 @@ public class GesturePlaybackCPU : MonoBehaviour
     public static Vector3 Displacement(Vector3[] offsets, float u, float timeOffset, float density, float power, int envelopeMode, float amplitude,
                                        bool pingPong = false, float grabU = 1f, bool pinFar = true)
     {
+        Timing(u, density, power, envelopeMode, grabU, pinFar, out float delay, out float envelope);
+        return SampleSequence(offsets, timeOffset - delay, pingPong) * (envelope * amplitude);
+    }
+
+    // For the point at u: how far behind (in loops) it plays the recording, and how strongly.
+    public static void Timing(float u, float density, float power, int envelopeMode, float grabU, bool pinFar,
+                              out float delay, out float envelope)
+    {
         float ua;   // distance from the anchor or grab point, 0 to 1
         if (envelopeMode >= 7)
         {
@@ -200,13 +208,11 @@ public class GesturePlaybackCPU : MonoBehaviour
         {
             ua = envelopeMode >= 5 ? 1f - Mathf.Abs(2f * u - 1f) : (envelopeMode == 4 ? 1f - u : u);
         }
-        float delay = Mathf.Pow(Mathf.Max(ua, 0.00001f), power) * density;
-        Vector3 raw = SampleSequence(offsets, timeOffset - delay, pingPong);
+        delay = Mathf.Pow(Mathf.Max(ua, 0.00001f), power) * density;
         float half = 0.5f + Mathf.Sin(u * 3.14159f) * 0.5f;
         float anchored = Mathf.Sin(u * 3.14159f);
-        float envelope = envelopeMode >= 6 ? (pinFar ? 1f - ua : 1f)
+        envelope = envelopeMode >= 6 ? (pinFar ? 1f - ua : 1f)
                        : (envelopeMode >= 3 ? ua : (envelopeMode == 2 ? 1f : (envelopeMode == 1 ? anchored : half)));
-        return raw * (envelope * amplitude);
     }
 
     static float Frac(float x) { return x - Mathf.Floor(x); }
