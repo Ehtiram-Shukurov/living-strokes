@@ -8,6 +8,8 @@ Shader "Custom/LivingStroke_GPU"
         // Loop position = _StartPhase + (time - _ClockStart) * _Speed, so a speed change does not jump.
         _ClockStart ("Playback Start Time", Float) = 0
         _StartPhase ("Playback Start Phase", Float) = 0
+        // Stroke length in object units. Used to tilt each ring of the tube with the bend. 0 = rings only slide.
+        _Length ("Stroke Length", Float) = 0
         _WaveDensity ("Wave Density", Float) = 1.0
         _Amplitude ("Gesture Amplitude", Float) = 1.0
         // Delay shape along the stroke. 1 = linear. Above 1 = delay grows toward the end.
@@ -53,6 +55,8 @@ Shader "Custom/LivingStroke_GPU"
                 float4 positionOS   : POSITION;
                 float2 uv           : TEXCOORD0;
                 float3 normalOS     : NORMAL;
+                float3 fromCenter   : TEXCOORD1;   // offset from the centerline
+                float3 tangentOS    : TEXCOORD2;   // centerline direction
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
@@ -71,6 +75,7 @@ Shader "Custom/LivingStroke_GPU"
                 float _Speed;
                 float _ClockStart;
                 float _StartPhase;
+                float _Length;
                 float _WaveDensity;
                 float _Amplitude;
                 float _DelayPower;
@@ -113,6 +118,46 @@ Shader "Custom/LivingStroke_GPU"
                 return f;
             }
 
+            // How far the centerline point at u (0 to 1 along the stroke) is moved at this moment (Rope, Wave).
+            float3 Displace(float u, float timeOffset, float amplitude)
+            {
+                // Distance from the anchor. Mode 4 counts from the other end, mode 5 from the join of a closed shape.
+                float ua;
+                if (_EnvelopeMode > 6.5)
+                {
+                    // Closed shape held at _GrabU: distance around the loop, 1 on the opposite side.
+                    float dd = abs(u - _GrabU);
+                    ua = saturate(min(dd, 1.0 - dd) * 2.0);
+                }
+                else if (_EnvelopeMode > 5.5)
+                {
+                    // Open stroke held at _GrabU: distance to the grab point, 1 at the farther end.
+                    ua = saturate(abs(u - _GrabU) / max(max(_GrabU, 1.0 - _GrabU), 0.0001));
+                }
+                else
+                {
+                    ua = _EnvelopeMode > 4.5 ? 1.0 - abs(2.0 * u - 1.0) : (_EnvelopeMode > 3.5 ? 1.0 - u : u);
+                }
+                float delay = pow(max(ua, 0.00001), _DelayPower) * _WaveDensity;
+                float samplePoint = LoopCoord(timeOffset - delay);
+
+                float4 rawOffset = SAMPLE_TEXTURE2D_LOD(_MotionTex, sampler_MotionTex, float2(samplePoint, 0.5), 0);
+
+                float envelopeHalf = 0.5 + sin(u * 3.14159) * 0.5;
+                float envelopeAnchored = sin(u * 3.14159);
+                // Rope (3, 4, 5): zero at the anchor, growing to full at the free end.
+                float envelope = _EnvelopeMode > 5.5 ? (_PinFar > 0.5 ? 1.0 - ua : 1.0)
+                               : (_EnvelopeMode > 2.5 ? ua : (_EnvelopeMode > 1.5 ? 1.0 : (_EnvelopeMode > 0.5 ? envelopeAnchored : envelopeHalf)));
+
+                return rawOffset.xyz * envelope * amplitude;
+            }
+
+            // Rotates v by the rotation that has axis * sin = k and cos = c.
+            float3 Tilt(float3 v, float3 k, float c)
+            {
+                return v * c + cross(k, v) + k * (dot(k, v) / (1.0 + c));
+            }
+
             Varyings vert(Attributes IN)
             {
                 Varyings OUT;
@@ -149,35 +194,25 @@ Shader "Custom/LivingStroke_GPU"
                 else
                 {
                     float u = IN.uv.x;
-                    // Distance from the anchor. Mode 4 counts from the other end, mode 5 from the join of a closed shape.
-                    float ua;
-                    if (_EnvelopeMode > 6.5)
-                    {
-                        // Closed shape held at _GrabU: distance around the loop, 1 on the opposite side.
-                        float dd = abs(u - _GrabU);
-                        ua = saturate(min(dd, 1.0 - dd) * 2.0);
-                    }
-                    else if (_EnvelopeMode > 5.5)
-                    {
-                        // Open stroke held at _GrabU: distance to the grab point, 1 at the farther end.
-                        ua = saturate(abs(u - _GrabU) / max(max(_GrabU, 1.0 - _GrabU), 0.0001));
-                    }
-                    else
-                    {
-                        ua = _EnvelopeMode > 4.5 ? 1.0 - abs(2.0 * u - 1.0) : (_EnvelopeMode > 3.5 ? 1.0 - u : u);
-                    }
-                    float delay = pow(max(ua, 0.00001), _DelayPower) * _WaveDensity;
-                    float samplePoint = LoopCoord(timeOffset - delay);
+                    float amplitude = _Amplitude * vary;
+                    float3 d = Displace(u, timeOffset, amplitude);
+                    animatedPos = IN.positionOS.xyz + d;
 
-                    float4 rawOffset = SAMPLE_TEXTURE2D_LOD(_MotionTex, sampler_MotionTex, float2(samplePoint, 0.5), 0);
-
-                    float envelopeHalf = 0.5 + sin(u * 3.14159) * 0.5;
-                    float envelopeAnchored = sin(u * 3.14159);
-                    // Rope (3, 4, 5): zero at the anchor, growing to full at the free end.
-                    float envelope = _EnvelopeMode > 5.5 ? (_PinFar > 0.5 ? 1.0 - ua : 1.0)
-                                   : (_EnvelopeMode > 2.5 ? ua : (_EnvelopeMode > 1.5 ? 1.0 : (_EnvelopeMode > 0.5 ? envelopeAnchored : envelopeHalf)));
-
-                    animatedPos = IN.positionOS.xyz + (rawOffset.xyz * envelope * _Amplitude * vary);
+                    // Tilt the ring with the bend, so the tube stays round and the highlight follows it.
+                    float3 T = IN.tangentOS;
+                    if (_Length > 0.0 && dot(T, T) > 0.5)
+                    {
+                        float u0 = max(u - 0.02, 0.0);
+                        float u1 = min(u + 0.02, 1.0);
+                        float3 slope = (Displace(u1, timeOffset, amplitude) - Displace(u0, timeOffset, amplitude)) / ((u1 - u0) * _Length);
+                        float along = dot(slope, T);
+                        // Never let the new direction point backwards: the rotation would flip where the line folds.
+                        float3 bent = normalize(T * max(1.0 + along, 0.25) + (slope - T * along));
+                        float3 k = cross(T, bent);
+                        float c = dot(T, bent);
+                        animatedPos = IN.positionOS.xyz - IN.fromCenter + d + Tilt(IN.fromCenter, k, c);
+                        normalOS = Tilt(normalOS, k, c);
+                    }
                 }
 
                 OUT.positionHCS = TransformObjectToHClip(animatedPos);

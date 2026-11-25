@@ -66,6 +66,9 @@ public class StrokeMeshBuilder
         var verts = new Vector3[vertCount];
         var norms = new Vector3[vertCount];
         var uvs = new Vector2[vertCount];
+        // For bending in the shader: each vertex's offset from the centerline, and the centerline direction there.
+        var fromCenter = new Vector3[vertCount];
+        var tangents = new Vector3[vertCount];
         var tris = new List<int>((ringCount - 1) * sides * 6 + sides * 6);
 
         // Distance along the stroke for each point.
@@ -111,6 +114,8 @@ public class StrokeMeshBuilder
                 verts[vi] = points[i] + dir * r;
                 norms[vi] = dir;
                 uvs[vi] = new Vector2(u, (float)s / sides);
+                fromCenter[vi] = dir * r;
+                tangents[vi] = t;
             }
         }
 
@@ -133,18 +138,23 @@ public class StrokeMeshBuilder
         verts[capEnd] = points[n - 1];
         norms[capEnd] = t1;
         uvs[capEnd] = new Vector2(1f, 0f);
+        tangents[capStart] = t0;     // the cap centers sit on the centerline, so their offset stays zero
+        tangents[capEnd] = t1;
         int last = (ringCount - 1) * sides;
         for (int s = 0; s < sides; s++)
         {
             int s1 = (s + 1) % sides;
-            tris.Add(capStart); tris.Add(s1); tris.Add(s);
-            tris.Add(capEnd); tris.Add(last + s); tris.Add(last + s1);
+            // Wound the same way as the sides, so the caps are visible from outside.
+            tris.Add(capStart); tris.Add(s); tris.Add(s1);
+            tris.Add(capEnd); tris.Add(last + s1); tris.Add(last + s);
         }
 
         mesh.indexFormat = vertCount > 65000 ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16;
         mesh.vertices = verts;
         mesh.normals = norms;
         mesh.uv = uvs;
+        mesh.SetUVs(1, fromCenter);
+        mesh.SetUVs(2, tangents);
         mesh.SetTriangles(tris, 0);
         mesh.RecalculateBounds();
     }

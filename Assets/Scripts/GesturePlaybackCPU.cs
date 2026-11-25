@@ -14,8 +14,10 @@ public class GesturePlaybackCPU : MonoBehaviour
         public Vector3[] original;
         public float[] u;
         public Vector3[] work;
+        public Vector3[] normals, workNormals, fromCenter, tangents;
     }
 
+    float length;
     Vector3[] offsets;
     Quaternion[] rotations;
     Vector3 pivot;
@@ -70,6 +72,8 @@ public class GesturePlaybackCPU : MonoBehaviour
     public void Rebind()
     {
         targets.Clear();
+        var playback = GetComponent<GesturePlayback>();
+        length = playback != null ? playback.StrokeLength : 0f;
         foreach (var filter in GetComponentsInChildren<MeshFilter>())
         {
             Mesh mesh = filter.mesh;
@@ -78,6 +82,15 @@ public class GesturePlaybackCPU : MonoBehaviour
             var t = new Target { mesh = mesh, original = verts, work = new Vector3[verts.Length], u = new float[verts.Length] };
             for (int i = 0; i < verts.Length; i++)
                 t.u[i] = i < uvs.Length ? uvs[i].x : 0f;
+            var fromCenter = new List<Vector3>();
+            var tangents = new List<Vector3>();
+            mesh.GetUVs(1, fromCenter);
+            mesh.GetUVs(2, tangents);
+            t.normals = mesh.normals;
+            t.workNormals = new Vector3[verts.Length];
+            bool canBend = fromCenter.Count == verts.Length && tangents.Count == verts.Length && t.normals.Length == verts.Length;
+            t.fromCenter = canBend ? fromCenter.ToArray() : null;
+            t.tangents = canBend ? tangents.ToArray() : null;
             mesh.MarkDynamic();
             targets.Add(t);
         }
@@ -107,15 +120,66 @@ public class GesturePlaybackCPU : MonoBehaviour
                 for (int i = 0; i < t.original.Length; i++)
                     t.work[i] = pivot + q * (t.original[i] - pivot);
                 t.mesh.SetVertices(t.work);
+                if (t.tangents != null)
+                {
+                    for (int i = 0; i < t.normals.Length; i++) t.workNormals[i] = q * t.normals[i];
+                    t.mesh.SetNormals(t.workNormals);
+                }
             }
             return;
         }
         foreach (var t in targets)
         {
+            if (t.tangents == null || length <= 0f)
+            {
+                for (int i = 0; i < t.original.Length; i++)
+                    t.work[i] = t.original[i] + Displacement(offsets, t.u[i], time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar);
+                t.mesh.SetVertices(t.work);
+                continue;
+            }
+            // The motion and tilt are the same for a whole ring, so work them out once per ring (the shader does it
+            // per vertex). This keeps the CPU side a fair baseline rather than a slow one.
+            float lastU = -1f;
+            Vector3 d = Vector3.zero, k = Vector3.zero;
+            float c = 1f;
             for (int i = 0; i < t.original.Length; i++)
-                t.work[i] = t.original[i] + Displacement(offsets, t.u[i], time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar);
+            {
+                if (t.u[i] != lastU)
+                {
+                    lastU = t.u[i];
+                    RingMotion(offsets, lastU, time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar,
+                               length, t.tangents[i], out d, out k, out c);
+                }
+                t.work[i] = t.original[i] - t.fromCenter[i] + d + Tilt(t.fromCenter[i], k, c);
+                t.workNormals[i] = Tilt(t.normals[i], k, c);
+            }
             t.mesh.SetVertices(t.work);
+            t.mesh.SetNormals(t.workNormals);
         }
+    }
+
+    // Same as the shader: where the centerline point at u moves, and the tilt (axis * sin = k, cos = c) of its ring.
+    public static void RingMotion(Vector3[] offsets, float u, float time, float density, float power, int envelopeMode,
+                                  float amplitude, bool pingPong, float grabU, bool pinFar, float length, Vector3 tangent,
+                                  out Vector3 d, out Vector3 k, out float c)
+    {
+        d = Displacement(offsets, u, time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar);
+        k = Vector3.zero;
+        c = 1f;
+        if (length <= 0f || tangent.sqrMagnitude <= 0.5f) return;
+        float u0 = Mathf.Max(u - 0.02f, 0f), u1 = Mathf.Min(u + 0.02f, 1f);
+        Vector3 slope = (Displacement(offsets, u1, time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar)
+                       - Displacement(offsets, u0, time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar))
+                       / ((u1 - u0) * length);
+        float along = Vector3.Dot(slope, tangent);
+        Vector3 bent = (tangent * Mathf.Max(1f + along, 0.25f) + (slope - tangent * along)).normalized;
+        k = Vector3.Cross(tangent, bent);
+        c = Vector3.Dot(tangent, bent);
+    }
+
+    public static Vector3 Tilt(Vector3 v, Vector3 k, float c)
+    {
+        return v * c + Vector3.Cross(k, v) + k * (Vector3.Dot(k, v) / (1f + c));
     }
 
     // Same formula as the vertex shader (non rigid styles). timeOffset = time * speed. Also used by the exporter.

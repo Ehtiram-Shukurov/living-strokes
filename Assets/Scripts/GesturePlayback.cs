@@ -212,6 +212,7 @@ public class GesturePlayback : MonoBehaviour
             mat.SetTexture("_RotTex", rotTex);
             mat.SetVector("_Pivot", Pivot);
             SetClock(mat);
+            mat.SetFloat("_Length", StrokeLength);
             mat.SetFloat("_Lighting", Lighting ? 1f : 0f);
             mat.SetFloat("_Variation", Variation);
             mat.SetFloat("_GrabU", GrabU);
@@ -294,7 +295,11 @@ public class GesturePlayback : MonoBehaviour
             if (filter == null || filter.sharedMesh == null) continue;
             Mesh mesh = filter.sharedMesh;
             Bounds box = mesh.bounds;
-            box.Expand(2f * reach);                       // Rope, Wave, Shake: points are displaced
+            var fromCenter = new List<Vector3>();
+            mesh.GetUVs(1, fromCenter);
+            float thickness = 0f;
+            foreach (var a in fromCenter) thickness = Mathf.Max(thickness, a.magnitude);
+            box.Expand(2f * (reach + thickness));         // Rope, Wave, Shake: points are displaced and rings tilt
             float radius = 0f;                            // Pulse: the stroke turns around its pivot
             foreach (var v in mesh.vertices) radius = Mathf.Max(radius, (v - Pivot).magnitude);
             box.Encapsulate(new Bounds(Pivot, Vector3.one * (2f * radius)));
@@ -630,6 +635,31 @@ public class GesturePlayback : MonoBehaviour
             return q * rel - rel;
         }
         return GesturePlaybackCPU.Displacement(Offsets, u, timeOffset, density, power, envelope, amplitude, PingPong, GrabU, PinFar);
+    }
+
+    // Where one mesh vertex and its normal are drawn at loop phase timeOffset (without the cycle-to-cycle variation).
+    // fromCenter and tangent come from the mesh (see StrokeMeshBuilder).
+    public void DeformVertex(StrokeMotionMode mode, float u, float timeOffset, Vector3 vertex, Vector3 normal,
+                             Vector3 fromCenter, Vector3 tangent, out Vector3 position, out Vector3 deformedNormal)
+    {
+        Parameters(mode, out float density, out float power, out int envelope, out float amplitude, out bool rigid);
+        if (rigid)
+        {
+            Quaternion q = GesturePlaybackCPU.SampleQuat(Rotations, timeOffset, PingPong);
+            position = Pivot + q * (vertex - Pivot);
+            deformedNormal = q * normal;
+            return;
+        }
+        if (mode == StrokeMotionMode.Shake && HasShake)
+        {
+            position = vertex + MotionAt(mode, u, timeOffset);
+            deformedNormal = normal;
+            return;
+        }
+        GesturePlaybackCPU.RingMotion(Offsets, u, timeOffset, density, power, envelope, amplitude, PingPong, GrabU, PinFar,
+                                      StrokeLength, tangent, out Vector3 d, out Vector3 k, out float c);
+        position = vertex - fromCenter + d + GesturePlaybackCPU.Tilt(fromCenter, k, c);
+        deformedNormal = GesturePlaybackCPU.Tilt(normal, k, c);
     }
 
     public Vector3 CenterlineAt(float u)

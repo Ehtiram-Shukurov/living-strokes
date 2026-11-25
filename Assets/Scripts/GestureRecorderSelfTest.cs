@@ -82,11 +82,20 @@ public class GestureRecorderSelfTest : MonoBehaviour
         box.Expand(0.001f);
         var verts = filter.sharedMesh.vertices;
         var uvs = filter.sharedMesh.uv;
+        var normals = filter.sharedMesh.normals;
+        var fromCenter = new System.Collections.Generic.List<Vector3>();
+        var tangents = new System.Collections.Generic.List<Vector3>();
+        filter.sharedMesh.GetUVs(1, fromCenter);
+        filter.sharedMesh.GetUVs(2, tangents);
         int outside = 0;
         foreach (var mode in GesturePlayback.Styles)
             for (int k = 0; k < 24; k++)
                 for (int i = 0; i < verts.Length; i++)
-                    if (!box.Contains(verts[i] + pb.MotionAt(mode, uvs[i].x, k / 24f) * (1f + GesturePlayback.Variation))) outside++;
+                {
+                    pb.DeformVertex(mode, uvs[i].x, k / 24f, verts[i], normals[i], fromCenter[i], tangents[i], out Vector3 p, out _);
+                    // The cycle-to-cycle variation can stretch the movement by this much.
+                    if (!box.Contains(verts[i] + (p - verts[i]) * (1f + GesturePlayback.Variation))) outside++;
+                }
         return outside;
     }
 
@@ -104,6 +113,91 @@ public class GestureRecorderSelfTest : MonoBehaviour
         foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
             if (m.shader != null && m.shader.name == "Custom/LivingStroke_GPU") n++;
         return n;
+    }
+
+    // A bent tube must stay round and lit correctly: each ring should stay square to the bent centerline.
+    // Measured on the deformed vertices: the worst angle between a normal and its ideal (90 degrees to the tube), and the
+    // thinnest the tube gets compared with how it was drawn.
+    // This holds as long as the movement does not fold the line back over itself (points sliding along the stroke farther
+    // than their spacing). Wave does that with large movements, so it is checked with a 10 cm one.
+    // Every triangle, end caps included, must face outward, or you can see into the tube.
+    void CheckCaps(Material mat)
+    {
+        var stroke = StrokeFactory.Build("SelfTestCaps", mat, 50, 0.3f, 0.02f, null, new Vector3(0f, 0.6f, 1.5f));
+        var mesh = stroke.GetComponentInChildren<MeshFilter>().sharedMesh;
+        var v = mesh.vertices;
+        var n = mesh.normals;
+        var tri = mesh.triangles;
+        int caps = v.Length - 2, inward = 0;
+        for (int i = 0; i < tri.Length; i += 3)
+        {
+            Vector3 face = Vector3.Cross(v[tri[i + 1]] - v[tri[i]], v[tri[i + 2]] - v[tri[i]]);
+            Vector3 outward = n[tri[i]] + n[tri[i + 1]] + n[tri[i + 2]];
+            for (int j = 0; j < 3; j++)
+                if (tri[i + j] >= caps) outward = n[tri[i + j]];
+            // The side triangles use this sign, and they are the visible ones.
+            if (Vector3.Dot(face, outward) > 0f) inward++;
+        }
+        Check(inward == 0, "the end caps face outward like the sides (" + inward + " triangles face in)");
+        Destroy(stroke);
+    }
+
+    void CheckBending(Material mat)
+    {
+        CheckCaps(mat);
+        CheckBend(mat, StrokeMotionMode.Rope, 0.24f);
+        CheckBend(mat, StrokeMotionMode.Wave, 0.1f);
+    }
+
+    void CheckBend(Material mat, StrokeMotionMode mode, float movementSize)
+    {
+        var stroke = StrokeFactory.Build("SelfTestBend", mat, 100, 0.4f, 0.01f, null, new Vector3(0f, 0.8f, 1.5f));
+        var pb = stroke.AddComponent<GesturePlayback>();
+        pb.Init(SyntheticGestures.Generate(0, 120, movementSize), mode, 1.5f);
+
+        var mesh = stroke.GetComponentInChildren<MeshFilter>().sharedMesh;
+        var verts = mesh.vertices;
+        var norms = mesh.normals;
+        var uvs = mesh.uv;
+        var fromCenter = new System.Collections.Generic.List<Vector3>();
+        var tangents = new System.Collections.Generic.List<Vector3>();
+        mesh.GetUVs(1, fromCenter);
+        mesh.GetUVs(2, tangents);
+        const int sides = 8;
+        int rings = (verts.Length - 2) / sides;
+        Check(fromCenter.Count == verts.Length && tangents.Count == verts.Length, "the stroke mesh carries the data the bend needs");
+
+        {
+            float worstAngle = 0f, thinnest = 1f;
+            for (int k = 0; k < 16; k++)
+            {
+                var pos = new Vector3[rings * sides];
+                var nrm = new Vector3[rings * sides];
+                var center = new Vector3[rings];
+                for (int i = 0; i < rings * sides; i++)
+                {
+                    Vector3 a = i < fromCenter.Count ? fromCenter[i] : Vector3.zero;
+                    Vector3 t = i < tangents.Count ? tangents[i] : Vector3.zero;
+                    pb.DeformVertex(mode, uvs[i].x, k / 16f, verts[i], norms[i], a, t, out pos[i], out nrm[i]);
+                    center[i / sides] += pos[i] / sides;
+                }
+                // Skip the tapered ends, where the radius changes on purpose.
+                for (int r = 12; r < rings - 12; r++)
+                {
+                    Vector3 along = (center[r + 2] - center[r - 2]).normalized;
+                    for (int s = 0; s < sides; s++)
+                    {
+                        int i = r * sides + s;
+                        worstAngle = Mathf.Max(worstAngle, Mathf.Abs(90f - Vector3.Angle(nrm[i], along)));
+                        Vector3 arm = pos[i] - center[r];
+                        thinnest = Mathf.Min(thinnest, (arm - along * Vector3.Dot(arm, along)).magnitude / 0.01f);
+                    }
+                }
+            }
+            Check(worstAngle < 10f, mode + ": normals follow the bend (worst " + worstAngle.ToString("0.0") + " deg off)");
+            Check(thinnest > 0.95f, mode + ": the bent tube keeps its thickness (thinnest " + (thinnest * 100f).ToString("0") + " percent)");
+        }
+        Destroy(stroke);
     }
 
     IEnumerator CheckGlitches(GameObject open, GameObject circle)
@@ -293,6 +387,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return Press(Trigger);
         yield return new WaitForSeconds(1.2f);
 
+        CheckBending(mat);
         yield return CheckGlitches(stroke, circle);
 
         recorder.recordDuration = oldMax;
