@@ -213,7 +213,7 @@ Shader "Custom/LivingStroke_GPU"
                     normalOS = RotateByQuat(q, normalOS);
                     glow = LightAt(timeOffset);   // the whole stroke turns at once, so it lights at once
                 }
-                else
+                else if (_Amplitude > 0.0)
                 {
                     float u = IN.uv.x;
                     float amplitude = _Amplitude * vary;
@@ -237,6 +237,10 @@ Shader "Custom/LivingStroke_GPU"
                         animatedPos = IN.positionOS.xyz - IN.fromCenter + d + Tilt(IN.fromCenter, k, c);
                         normalOS = Tilt(normalOS, k, c);
                     }
+                }
+                else
+                {
+                    animatedPos = IN.positionOS.xyz;   // still: drawn as it is, or already moved on the CPU
                 }
 
                 OUT.positionHCS = TransformObjectToHClip(animatedPos);

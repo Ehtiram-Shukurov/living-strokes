@@ -152,6 +152,60 @@ public class GestureRecorderSelfTest : MonoBehaviour
         Check(Mathf.Abs(behind - 0.6f * recorder.sameMovementLag) < 0.01f, "the farther stroke plays it later (" + behind.ToString("0.00") + " of a loop)");
     }
 
+    // A recorded take is saved with what the controller really tracked, and copies are not saved again.
+    IEnumerator CheckExport(Material mat)
+    {
+        string dir = System.IO.Path.Combine(Application.persistentDataPath, "exports");
+        System.Func<string, string[]> files = pattern => System.IO.Directory.Exists(dir)
+            ? System.IO.Directory.GetFiles(dir, pattern) : new string[0];
+        foreach (var f in files("selftest_*")) System.IO.File.Delete(f);
+        bool wasExporting = recorder.exportTakes;
+        string wasLabel = recorder.exportLabel;
+        recorder.exportTakes = true;
+        recorder.exportLabel = "selftest";
+        sweep = true;
+
+        var stroke = StrokeFactory.Build("SelfTestExport", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 1.8f, 1.5f));
+        recorder.StartRecording(stroke);
+        sweepStart = handTime + 0.4f;
+        yield return HoldTrigger(1.0f);
+        yield return WaitTitle("Style:");
+        yield return Press(Trigger);
+        yield return new WaitForSeconds(1.2f);
+        sweep = false;
+
+        Check(files("selftest_*_raw.csv").Length == 1 && files("selftest_*_tip.csv").Length == 1
+              && files("selftest_*_motion_rigid.csv").Length == 1, "a take saves the raw path, the free end and the rigid baseline");
+        if (files("selftest_*_raw.csv").Length == 1 && files("selftest_*_tip.csv").Length == 1)
+        {
+            var raw = System.IO.File.ReadAllLines(files("selftest_*_raw.csv")[0]);
+            var tip = System.IO.File.ReadAllLines(files("selftest_*_tip.csv")[0]);
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            System.Func<string, Vector3> point = line =>
+            {
+                var c = line.Split(',');
+                return new Vector3(float.Parse(c[1], ci), float.Parse(c[2], ci), float.Parse(c[3], ci));
+            };
+            Vector3 start = point(raw[1]);
+            float worst = 0f;
+            for (int i = 1; i < raw.Length && i < tip.Length; i++)
+                worst = Mathf.Max(worst, (point(tip[i]) - (point(raw[i]) - start)).magnitude);
+            // A straight sweep plays back and forth with nothing removed, so the free end should follow it closely.
+            Check(raw.Length > 20 && raw.Length == tip.Length && worst < 0.02f, "the free end follows a straight sweep (worst " + (worst * 1000f).ToString("0.0") + " mm)");
+        }
+
+        var copy = StrokeFactory.Build("SelfTestExportCopy", mat, 60, 0.3f, 0.01f, null, new Vector3(0.4f, 1.8f, 1.5f));
+        recorder.StartRecording(copy);
+        yield return WaitTitle("Hold the trigger and move");
+        yield return Press(A);
+        yield return new WaitForSeconds(1f);
+        Check(files("selftest_*_gesture.csv").Length == 1, "Same as last does not save a duplicate take");
+
+        foreach (var f in files("selftest_*")) System.IO.File.Delete(f);
+        recorder.exportTakes = wasExporting;
+        recorder.exportLabel = wasLabel;
+    }
+
     static System.Collections.Generic.List<Vector3> Flick()
     {
         var path = new System.Collections.Generic.List<Vector3>();
@@ -471,6 +525,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return new WaitForSeconds(1.2f);
 
         yield return CheckSameAsLast(mat);
+        yield return CheckExport(mat);
         CheckLight(mat);
         CheckBending(mat);
         yield return CheckGlitches(stroke, circle);

@@ -8,17 +8,22 @@ using UnityEngine;
 using UnityEngine.XR;
 
 // Performance test (E1). Spawns N animated strokes, waits for warm up, records frame time for a fixed time,
-// then moves to the next condition: GPU motion texture first, then the CPU baseline, for each stroke count.
+// then moves to the next condition, for each stroke count:
+//   GPU        the technique: motion and ring tilt in the vertex shader, travelling light off
+//   GPU_light  the same with the travelling light on
+//   CPU        the same motion and ring tilt done in C# and uploaded every frame (light off)
+// All use the lit stroke shader, as in the app.
 //
 // How to use on the headset:
 //   1. Add this component to an empty GameObject in the scene. Assign PaintMaterial as Stroke Material.
 //   2. Build to Quest. Put the headset on, then click both thumbsticks at the same time to start.
 //      (Or tick Auto Start to begin a few seconds after the scene loads.)
-//   3. Do not move your head much. Wait for the "Done" text. It takes about 2 x 5 x (warm up + measure) seconds.
+//   3. Do not move your head much. Wait for the "Done" text. It takes about 3 x 5 x (warm up + measure) seconds.
 //   4. Pull the CSV files from <persistentDataPath>/benchmark (see GestureExporter for the Quest path).
 //
 // What it measures: the time between frames (Time.unscaledDeltaTime). At a locked 72 Hz this stays near 13.9 ms until
-// the app cannot keep up, so cross-check with OVR Metrics Tool, which also reports GPU time and dropped frames.
+// the app cannot keep up, so it cannot show how much headroom is left: use OVR Metrics Tool for GPU and CPU time.
+// pct_missed counts frames longer than 1.5 x the budget, meaning at least one display refresh was missed.
 public class BenchmarkRunner : MonoBehaviour
 {
     public Material strokeMaterial;
@@ -120,7 +125,7 @@ public class BenchmarkRunner : MonoBehaviour
 
         File.WriteAllText(framesPath, "condition,strokes,frame,ms\n");
         File.WriteAllText(summaryPath,
-            "condition,strokes,vertices_per_stroke,frames,median_ms,p95_ms,mean_ms,max_ms,pct_over_budget\n");
+            "condition,strokes,vertices_per_stroke,frames,median_ms,p95_ms,mean_ms,max_ms,pct_missed\n");
         File.WriteAllText(Path.Combine(dir, "device_" + stamp + ".txt"),
             "device=" + SystemInfo.deviceModel + "\n" +
             "gpu=" + SystemInfo.graphicsDeviceName + "\n" +
@@ -130,12 +135,21 @@ public class BenchmarkRunner : MonoBehaviour
             "mode=" + mode + "\n" +
             "points_per_stroke=" + pointsPerStroke + "\n" +
             "warmup_s=" + warmupSeconds + "\nmeasure_s=" + measureSeconds + "\n" +
-            "budget_ms=" + budgetMs + "\n");
+            "budget_ms=" + budgetMs + "\n" +
+            "lighting=true\nrope_delay=" + GesturePlayback.RopeDelay.ToString(ci) + "\n");
 
-        bool[] cpuOptions = includeCpuBaseline ? new[] { false, true } : new[] { false };
-        foreach (bool cpu in cpuOptions)
+        // Same settings every run, whatever was used in the app before.
+        GesturePlayback.Lighting = true;
+        GesturePlayback.Variation = 0f;
+        GesturePlayback.ExportOnInit = false;
+        float lightBefore = Shader.GetGlobalFloat("_LivingLight");
+
+        var conditions = new List<string> { "GPU", "GPU_light" };
+        if (includeCpuBaseline) conditions.Add("CPU");
+        foreach (string condition in conditions)
         {
-            string condition = cpu ? "CPU" : "GPU";
+            bool cpu = condition == "CPU";
+            Shader.SetGlobalFloat("_LivingLight", condition == "GPU_light" ? 1f : 0f);
             foreach (int count in strokeCounts)
             {
                 GesturePlayback.UseCpuBaseline = cpu;
@@ -169,6 +183,7 @@ public class BenchmarkRunner : MonoBehaviour
             }
         }
 
+        Shader.SetGlobalFloat("_LivingLight", lightBefore);
         SetStatus("Done. Files in " + dir);
         running = false;
     }
@@ -182,7 +197,7 @@ public class BenchmarkRunner : MonoBehaviour
         float median = (n % 2 == 1) ? sorted[n / 2] : 0.5f * (sorted[n / 2 - 1] + sorted[n / 2]);
         float p95 = sorted[Mathf.Clamp(Mathf.CeilToInt(0.95f * n) - 1, 0, n - 1)];
         float sum = 0f; int over = 0;
-        foreach (float v in sorted) { sum += v; if (v > budgetMs) over++; }
+        foreach (float v in sorted) { sum += v; if (v > 1.5f * budgetMs) over++; }
         string line = string.Format(CultureInfo.InvariantCulture, "{0},{1},{2},{3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F2}\n",
             condition, count, vertsPerStroke, n, median, p95, sum / n, sorted[n - 1], 100f * over / n);
         File.AppendAllText(path, line);

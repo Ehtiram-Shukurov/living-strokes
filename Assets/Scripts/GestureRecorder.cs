@@ -145,6 +145,7 @@ public class GestureRecorder : MonoBehaviour
         var playback = stroke.GetComponent<GesturePlayback>();
         if (playback == null) playback = stroke.AddComponent<GesturePlayback>();
         ApplyStrokeSettings();
+        GesturePlayback.ExportOnInit = false;   // a copy is not a new take
         playback.Init(lastPositions, lastMode, lastSeconds, lastRotations);
         if (lastSource != null)
             playback.FollowClock(lastSource.PlaybackPhase, lastSource.Speed,
@@ -520,6 +521,8 @@ public class GestureRecorder : MonoBehaviour
             }
 
             recordedSeconds = elapsed;
+            GestureExporter.RawPositions = rawPos;     // used only if this take is exported
+            GestureExporter.RawTimes = rawTimes;
             Resample(rawPos, rawRot, rawTimes, gestureSamples, out recordedPositions, out recordedRotations);
             yield break;
         }
