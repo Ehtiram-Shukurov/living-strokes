@@ -20,9 +20,8 @@ After drawing a stroke, you perform a physical gesture with your arm. That movem
 Instructions appear on a panel that floats a little to the left of your view, below eye level. It follows your head when you turn away.
 
 1. **Draw** — hold the right trigger and move. Press harder for a thicker line. Strokes are smoothed, round and tapered
-2. **Animate it?** — trigger to animate, grip to keep it as a still drawing, B to delete it
-3. **Record your movement** — hold the trigger, move your hand the way the stroke should move, let go. A thin line shows where your controller has been. The stroke stays still while you record (also when you record again), so you only see your own movement
-4. **Pick a style and save** — flick the thumbstick left or right to switch styles live on your stroke, up or down for faster or slower, trigger to save, grip to record again
+2. **Record your movement** — hold the trigger, move your hand the way the stroke should move, let go. Grip keeps it as a still drawing instead, B deletes it. A white dot marks the end Rope keeps still. A thin line shows where your controller has been. The stroke stays still while you record (also when you record again), so you only see your own movement
+3. **Pick a style and save** — flick the thumbstick left or right to switch styles live on your stroke, up or down for faster or slower, trigger to save, grip to record again
 
 Styles:
 - **Rope** (default) — like a rope you shake: one end of the stroke stays still and your movement runs down to the free end, which moves as far as your hand did. On a closed loop the join stays still
@@ -42,7 +41,7 @@ Right controller. The same buttons mean the same thing everywhere.
 
 | Button | Meaning | While drawing | After a stroke |
 |---|---|---|---|
-| Trigger | Yes, do it | Draw (harder = thicker) | Animate, record (hold), save |
+| Trigger | Yes, do it | Draw (harder = thicker) | Record (hold), save |
 | Grip | No, back | | Keep still, record again |
 | Thumbstick left / right | Choose | Color | Style |
 | Thumbstick up / down | More / less | Brush size | Speed |

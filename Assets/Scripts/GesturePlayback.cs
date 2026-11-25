@@ -587,11 +587,11 @@ public class GesturePlayback : MonoBehaviour
     {
         switch (mode)
         {
-            case StrokeMotionMode.Pulse: return "Stays in place and moves as one solid piece, tilting and turning the way your hand did.";
+            case StrokeMotionMode.Pulse: return "Turns in place, held where your hand started.";
             case StrokeMotionMode.Lag: return "Like your hand, but the end of the stroke follows a moment later.";
-            case StrokeMotionMode.Rope: return "Like a rope you shake: one end stays put and your movement runs down to the free end.";
+            case StrokeMotionMode.Rope: return "The white dot stays still. Your movement runs along from it.";
             case StrokeMotionMode.Shake: return "Your shake, played back: the part you held moves like your hand and the rest swings and settles.";
-            default: return "Your movement ripples along the stroke, each part a moment after the one before.";
+            default: return "Your movement ripples along the stroke.";
         }
     }
 

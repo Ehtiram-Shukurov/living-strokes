@@ -5,9 +5,8 @@ using UnityEngine.XR;
 using TMPro;
 
 // Runs the steps after a stroke is drawn:
-//   1. Animate it?   Trigger = yes, Grip = leave it still, B = delete it
-//   2. Record        hold the trigger and move your hand, let go to stop
-//   3. Style         thumbstick left/right = style, thumbstick up/down = faster/slower, Trigger = save, Grip = record again
+//   1. Record        hold the trigger and move your hand, let go to stop. Grip = leave it still, B = delete it
+//   2. Style         thumbstick left/right = style, thumbstick up/down = faster/slower, Trigger = save, Grip = record again
 // The same buttons mean the same thing everywhere: Trigger = yes, Grip = no or back, thumbstick = choose or adjust, B = undo.
 public class GestureRecorder : MonoBehaviour
 {
@@ -282,8 +281,47 @@ public class GestureRecorder : MonoBehaviour
         StartCoroutine(Run(stroke));
     }
 
+    // A white dot on the end of the stroke that Rope keeps still, so you know which end will not move.
+    GameObject stillDot;
+    Material stillDotMat;
+
+    void ShowStillDot(bool on)
+    {
+        var info = currentStroke != null ? currentStroke.GetComponent<StrokeInfo>() : null;
+        on = on && info != null && info.centerline.Count > 1;
+        if (!on)
+        {
+            if (stillDot != null) stillDot.SetActive(false);
+            return;
+        }
+        if (stillDot == null)
+        {
+            stillDot = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            stillDot.name = "StillEndDot";
+            var col = stillDot.GetComponent<Collider>();
+            if (col != null) Destroy(col);
+            stillDotMat = new Material(Shader.Find("Sprites/Default"));
+            stillDotMat.color = Color.white;
+            stillDot.GetComponent<MeshRenderer>().sharedMaterial = stillDotMat;
+            stillDot.transform.localScale = Vector3.one * 0.022f;
+        }
+        // On a closed shape the still point is the join, which is the start of the stroke.
+        int i = (ropeAnchorAtStart || info.closed) ? 0 : info.centerline.Count - 1;
+        stillDot.transform.position = currentStroke.transform.TransformPoint(info.centerline[i]);
+        stillDot.SetActive(true);
+    }
+
+    void RemoveStillDot()
+    {
+        if (stillDot != null) Destroy(stillDot);
+        if (stillDotMat != null) Destroy(stillDotMat);
+        stillDot = null;
+        stillDotMat = null;
+    }
+
     void Finish()
     {
+        RemoveStillDot();
         IsRecording = false;
         currentStroke = null;
         var drawing = GetComponent<VRDrawing>();
@@ -301,45 +339,33 @@ public class GestureRecorder : MonoBehaviour
         for (int i = 0; i < renderers.Length; i++)
             originalMats[i] = renderers[i].material;
 
-        GesturePlayback playback = null;
-        bool done = false;
-        while (!done && !Aborted)
+        // Step 1: record right away. Grip keeps the stroke still, B deletes it.
+        yield return RecordHold(true);
+
+        if (!Aborted && recordedPositions == null)
         {
-            // Step 1: animate it, keep it still, or delete it.
-            Say("STEP 1 OF 3", "Animate this stroke?",
-                "Give it a movement with your hand, or keep it as a still drawing.",
-                GuideHint.Trigger("Animate"), GuideHint.Grip("Keep still"), GuideHint.B("Delete"));
-            yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.B);
-            if (Aborted) break;
-            if (pressed == Btn.Grip)
-            {
-                Toast("Kept as a still drawing");
-                break;
-            }
             if (pressed == Btn.B)
             {
                 yield return DoubleHaptic();
                 Destroy(stroke);
                 currentStroke = null;
                 Toast("Stroke deleted");
-                break;
             }
-
-            // Step 2: record. Back (grip) returns to step 1.
-            yield return RecordHold();
-            if (Aborted) break;
-            if (recordedPositions == null) continue;
-
-            playback = stroke.GetComponent<GesturePlayback>();
+            else Toast("Kept as a still drawing");
+        }
+        else if (!Aborted)
+        {
+            var playback = stroke.GetComponent<GesturePlayback>();
             if (playback == null) playback = stroke.AddComponent<GesturePlayback>();
             ApplyStrokeSettings();
             playback.Init(recordedPositions, motionMode, recordedSeconds, recordedRotations, recordedPositions[0]);
 
-            // Step 3: choose the style and speed, then save or record again.
+            // Step 2: choose the style and speed, then save or record again.
             while (!Aborted)
             {
-                Say("STEP 3 OF 3", "Style: " + GesturePlayback.ModeTitle(motionMode),
-                    GesturePlayback.ModeDescription(motionMode) + "\nOne loop every " + (1f / Mathf.Max(playback.Speed, 0.001f)).ToString("0.0") + " s.",
+                ShowStillDot(motionMode == StrokeMotionMode.Rope);
+                Say("STEP 2 OF 2", "Style: " + GesturePlayback.ModeTitle(motionMode),
+                    GesturePlayback.ModeDescription(motionMode) + "\nOne loop: " + (1f / Mathf.Max(playback.Speed, 0.001f)).ToString("0.0") + " s",
                     GuideHint.StickLR("Style"), GuideHint.StickUD("Speed"), GuideHint.Trigger("Save"), GuideHint.Grip("Record again"));
                 yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.Left | Btn.Right | Btn.Up | Btn.Down);
                 if (Aborted) break;
@@ -350,14 +376,14 @@ public class GestureRecorder : MonoBehaviour
                 }
                 else if (pressed == Btn.Up || pressed == Btn.Down)
                 {
-                    float s = playback.Speed * (pressed == Btn.Up ? 1.25f : 0.8f);
-                    playback.SetSpeed(Mathf.Clamp(s, 0.05f, 2f));
+                    float speed = playback.Speed * (pressed == Btn.Up ? 1.25f : 0.8f);
+                    playback.SetSpeed(Mathf.Clamp(speed, 0.05f, 2f));
                 }
                 else if (pressed == Btn.Grip)
                 {
                     // Stop the old movement so only the new one is visible while recording again.
                     playback.PauseMotion();
-                    yield return RecordHold();
+                    yield return RecordHold(false);
                     if (Aborted) break;
                     if (recordedPositions != null)
                     {
@@ -370,7 +396,6 @@ public class GestureRecorder : MonoBehaviour
                 {
                     Haptic(0.4f, 0.4f);
                     Toast("Saved. Draw your next stroke.");
-                    done = true;
                     break;
                 }
             }
@@ -381,21 +406,25 @@ public class GestureRecorder : MonoBehaviour
         Finish();
     }
 
-    // Step 2: record the movement. Hold the trigger with the controller where you want to hold the stroke, move, let go.
-    // The point of the stroke nearest the hand at the start becomes the grab point for Rope (that part moves exactly
-    // like the hand). The stroke stays still while recording so you only see your own movement.
-    // Sets recordedPositions and recordedRotations; recordedPositions is null if the user went back.
-    IEnumerator RecordHold()
+    // Record the movement: hold the trigger, move, let go. The stroke stays still meanwhile, so you only see your own
+    // movement. Pulse holds the stroke at the point nearest your hand when you start.
+    // firstTake: Grip keeps the stroke still and B deletes it. Otherwise Grip goes back to the style screen.
+    // Sets recordedPositions and recordedRotations; recordedPositions is null if no movement was recorded.
+    IEnumerator RecordHold(bool firstTake)
     {
         recordedPositions = null;
         recordedRotations = null;
         while (!Aborted)
         {
-            Say("STEP 2 OF 3", "Hold the trigger and move",
-                "Put your controller where you want to hold the stroke, hold the trigger and move the way it should move. Let go to finish.",
-                GuideHint.Trigger("Hold and move"), GuideHint.Grip("Back"));
-            yield return WaitFor(Btn.Trigger | Btn.Grip);
-            if (Aborted || pressed == Btn.Grip) yield break;
+            ShowStillDot(motionMode == StrokeMotionMode.Rope);
+            if (firstTake)
+                Say("STEP 1 OF 2", "Hold the trigger and move", "Show the stroke how to move.",
+                    GuideHint.Trigger("Hold and move"), GuideHint.Grip("Keep still"), GuideHint.B("Delete"));
+            else
+                Say("STEP 1 OF 2", "Hold the trigger and move", "Show the stroke its new movement.",
+                    GuideHint.Trigger("Hold and move"), GuideHint.Grip("Back"));
+            yield return WaitFor(firstTake ? Btn.Trigger | Btn.Grip | Btn.B : Btn.Trigger | Btn.Grip);
+            if (Aborted || pressed != Btn.Trigger) yield break;
 
             var rawPos = new List<Vector3>();
             var rawRot = new List<Quaternion>();
@@ -415,7 +444,7 @@ public class GestureRecorder : MonoBehaviour
                 }
                 var g = G;
                 if (g != null)
-                    g.ShowRecording("STEP 2 OF 3", "Recording", "Move your hand. Let go of the trigger to finish.",
+                    g.ShowRecording("STEP 1 OF 2", "Recording", "Let go to finish.",
                         elapsed / recordDuration, recordDuration - elapsed);
                 elapsed += Time.deltaTime;
                 yield return null;

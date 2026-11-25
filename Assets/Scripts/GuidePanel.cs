@@ -84,8 +84,8 @@ public class GuidePanel : MonoBehaviour
     public void ShowIdle(Color brush, float halfWidth, int strokeCount, bool menuOpen)
     {
         Show("READY", "Draw a stroke",
-            menuOpen ? "Hand menu is open, so drawing is paused. Look away from your left palm to close it."
-                     : "Hold the right trigger and move your hand to draw. Let go to finish the stroke. After that you teach it a movement.\nClick the left thumbstick to hide this panel and the brush dot (for photos and videos).",
+            menuOpen ? "Hand menu open. Look away from your left palm to close it."
+                     : "Hold the right trigger and move.\nLeft stick click hides this panel.",
             GuideHint.Trigger("Draw (press harder = thicker)"), GuideHint.StickLR("Color"), GuideHint.StickUD("Brush size"), GuideHint.B("Undo"));
         SetSwatch(true);
         swatch.color = brush;
@@ -133,6 +133,7 @@ public class GuidePanel : MonoBehaviour
 
     // Current screen title. Used by the automated self test.
     public string CurrentTitle { get { return titleText != null ? titleText.text : ""; } }
+    public string CurrentBody { get { return bodyText != null ? bodyText.text : ""; } }
 
     public void SetVisible(bool visible) { if (canvas != null) canvas.enabled = visible; }
 

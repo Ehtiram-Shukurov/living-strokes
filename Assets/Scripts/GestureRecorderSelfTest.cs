@@ -21,6 +21,12 @@ public class GestureRecorderSelfTest : MonoBehaviour
 
     string Title { get { return GuidePanel.Instance != null ? GuidePanel.Instance.CurrentTitle : "(no panel)"; } }
 
+    void CheckShortText(string screen)
+    {
+        string body = GuidePanel.Instance != null ? GuidePanel.Instance.CurrentBody : "";
+        Check(body.Length > 0 && body.Length <= 90, screen + " text is short (" + body.Length + " characters)");
+    }
+
     IEnumerator Press(int mask)
     {
         yield return new WaitForSeconds(0.4f);
@@ -255,11 +261,16 @@ public class GestureRecorderSelfTest : MonoBehaviour
         // ---- Stroke 1: animate, try every style, change speed, record again, save ----
         var stroke = StrokeFactory.Build("SelfTestStroke", mat, 80, 0.4f, 0.01f, null, new Vector3(0f, 1.4f, 1.5f));
         recorder.StartRecording(stroke);
-        yield return WaitTitle("Animate this stroke");
+        yield return WaitTitle("Hold the trigger and move");   // no question first: straight to recording
         Check(recorder.IsRecording, "recorder is busy after a stroke is drawn");
+        CheckShortText("record screen");
+        var dot = GameObject.Find("StillEndDot");
+        var startPoint = stroke.transform.TransformPoint(stroke.GetComponent<StrokeInfo>().centerline[0]);
+        Check(dot != null && Vector3.Distance(dot.transform.position, startPoint) < 0.001f, "a dot marks the end Rope keeps still");
 
-        yield return Press(Trigger);                       // animate
-        yield return WaitTitle("Hold the trigger and move");
+        yield return Press(Trigger);                       // a quick tap is not a recording
+        yield return new WaitForSeconds(0.3f);
+        Check(Title.Contains("Hold the trigger and move") && stroke.GetComponent<GesturePlayback>() == null, "a quick tap records nothing");
 
         // Recording: the stroke stays still so the user sees only their own hand.
         var mf = stroke.GetComponentInChildren<MeshFilter>();
@@ -271,6 +282,9 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return WaitTitle("Style: Rope", 6f);
         yield return null;                                 // Destroy happens at the end of the frame
         Check(GameObject.Find("RecordingTrail") == null, "the trail is removed after recording");
+
+        CheckShortText("Rope screen");
+        Check(GameObject.Find("StillEndDot") != null, "the dot stays on the Rope style screen");
 
         var pb = stroke.GetComponent<GesturePlayback>();
         Check(pb != null, "stroke has GesturePlayback");
@@ -293,6 +307,8 @@ public class GestureRecorderSelfTest : MonoBehaviour
 
         yield return Press(Right);                         // Rope -> Pulse
         yield return WaitTitle("Style: Pulse");
+        Check(GameObject.Find("StillEndDot") == null, "no still-end dot for Pulse");
+        CheckShortText("Pulse screen");
         if (pb != null)
         {
             Check(Mathf.Approximately(Mat(stroke, "_RigidMode"), 1f), "Pulse turns the stroke in place (rigid mode on)");
@@ -330,12 +346,13 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return Press(Trigger);                       // save
         yield return new WaitForSeconds(1.2f);
         Check(!recorder.IsRecording, "recorder is free again after saving");
+        Check(GameObject.Find("StillEndDot") == null, "the dot is removed after saving");
         Check(stroke != null && stroke.GetComponent<GesturePlayback>() != null, "saved stroke keeps its animation");
 
         // ---- Stroke 2: keep it still ----
         var stroke2 = StrokeFactory.Build("SelfTestStroke2", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 1.2f, 1.5f));
         recorder.StartRecording(stroke2);
-        yield return WaitTitle("Animate this stroke");
+        yield return WaitTitle("Hold the trigger and move");
         yield return Press(Grip);
         yield return new WaitForSeconds(1f);
         Check(stroke2 != null && stroke2.GetComponent<GesturePlayback>() == null, "grip keeps the stroke as a still drawing");
@@ -344,7 +361,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         // ---- Stroke 3: delete it ----
         var stroke3 = StrokeFactory.Build("SelfTestStroke3", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 1.0f, 1.5f));
         recorder.StartRecording(stroke3);
-        yield return WaitTitle("Animate this stroke");
+        yield return WaitTitle("Hold the trigger and move");
         yield return Press(B);
         yield return new WaitForSeconds(1f);
         Check(stroke3 == null, "B deletes the stroke");
@@ -353,8 +370,6 @@ public class GestureRecorderSelfTest : MonoBehaviour
         sweep = true;
         var stroke5 = StrokeFactory.Build("SelfTestSweep", mat, 60, 0.3f, 0.01f, null, new Vector3(-0.5f, 1.4f, 1.5f));
         recorder.StartRecording(stroke5);
-        yield return WaitTitle("Animate this stroke");
-        yield return Press(Trigger);
         yield return WaitTitle("Hold the trigger and move");
         sweepStart = handTime + 0.4f;                      // the sweep starts when the trigger goes down
         yield return HoldTrigger(1.2f);
@@ -373,8 +388,6 @@ public class GestureRecorderSelfTest : MonoBehaviour
         // ---- Stroke 4: a closed circle with Rope keeps its join still ----
         var circle = StrokeFactory.BuildCircle("SelfTestCircle", mat, 80, 0.15f, 0.01f, null, new Vector3(0.5f, 1.4f, 1.5f));
         recorder.StartRecording(circle);
-        yield return WaitTitle("Animate this stroke");
-        yield return Press(Trigger);
         yield return WaitTitle("Hold the trigger and move");
         yield return HoldTrigger(0.8f);
         yield return WaitTitle("Style:");
