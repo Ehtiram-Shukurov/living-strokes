@@ -47,7 +47,7 @@ Right controller. The same buttons mean the same thing everywhere.
 | Thumbstick up / down | More / less | Brush size | Speed |
 | B | Undo | Undo last stroke | Delete the new stroke |
 
-Hold grip and touch strokes to select several (they turn lighter), then let go and perform one movement: all of them get it, starting with the ones nearest where your hand began, so it travels through them like a wave.
+Hold grip and touch strokes to select several (they turn lighter), then let go and perform one movement: all of them get it, starting with the ones nearest where your hand began, so it travels through them like a wave. On the group's style screen, B opens Paint: sweep through the strokes with the trigger held to set the order they move in, or switch to Amount (stick left/right) and touch strokes to make them follow more or less.
 
 Left hand menu (look at your left palm): passthrough toggle and delete all.
 Right thumbstick click: travelling light on or off (parts of a stroke brighten while they play a fast part of your movement).

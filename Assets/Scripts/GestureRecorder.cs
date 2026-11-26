@@ -470,15 +470,19 @@ public class GestureRecorder : MonoBehaviour
             ShowStillDot(!groupMode && motionMode == StrokeMotionMode.Rope);
             bool rope = motionMode == StrokeMotionMode.Rope;
             string body = GesturePlayback.ModeDescription(motionMode) + "\nOne loop: " + (1f / Mathf.Max(first.Speed, 0.001f)).ToString("0.0") + " s";
-            if (rope)
-                Say(step, "Style: Rope", body,
-                    GuideHint.StickLR("Style"), GuideHint.StickUD("Speed"), GuideHint.A("Feel"), GuideHint.Trigger("Save"), GuideHint.Grip("Record again"));
-            else
-                Say(step, "Style: " + GesturePlayback.ModeTitle(motionMode), body,
-                    GuideHint.StickLR("Style"), GuideHint.StickUD("Speed"), GuideHint.Trigger("Save"), GuideHint.Grip("Record again"));
-            yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.Left | Btn.Right | Btn.Up | Btn.Down | (rope ? Btn.A : Btn.None));
+            var hints = new List<GuideHint> { GuideHint.StickLR("Style"), GuideHint.StickUD("Speed") };
+            if (rope) hints.Add(GuideHint.A("Feel"));
+            if (groupMode) hints.Add(GuideHint.B("Paint"));
+            hints.Add(GuideHint.Trigger("Save"));
+            hints.Add(GuideHint.Grip("Record again"));
+            Say(step, "Style: " + GesturePlayback.ModeTitle(motionMode), body, hints.ToArray());
+            yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.Left | Btn.Right | Btn.Up | Btn.Down | (rope ? Btn.A : Btn.None) | (groupMode ? Btn.B : Btn.None));
             if (Aborted) break;
-            if (pressed == Btn.A)
+            if (pressed == Btn.B)
+            {
+                yield return PaintGroup(group);
+            }
+            else if (pressed == Btn.A)
             {
                 yield return TuneFeel(group);
             }
@@ -517,6 +521,65 @@ public class GestureRecorder : MonoBehaviour
                 lastStart = StartPoint(first.gameObject);
                 break;
             }
+        }
+    }
+
+    // Paint screen for a group. Timing: hold the trigger and sweep through the strokes; each moves as much later as you
+    // reached it after the first one. Amount: touch strokes to set how strongly they follow (stiff trunk, loose leaves).
+    public float paintRadius = 0.05f;
+
+    static bool Near(GameObject stroke, Vector3 point, float radius)
+    {
+        var info = stroke != null ? stroke.GetComponent<StrokeInfo>() : null;
+        if (info == null) return false;
+        Vector3 local = info.transform.InverseTransformPoint(point);
+        float r = radius / Mathf.Max(info.transform.lossyScale.x, 1e-4f);
+        foreach (var p in info.centerline)
+            if ((p - local).sqrMagnitude < r * r) return true;
+        return false;
+    }
+
+    IEnumerator PaintGroup(List<GesturePlayback> group)
+    {
+        bool timing = true;
+        float level = 1f;
+        string step = "GROUP OF " + group.Count;
+        while (!Aborted)
+        {
+            if (timing)
+                Say(step, "Paint: timing", "Hold the trigger and sweep through the strokes in the order they should move.",
+                    GuideHint.Trigger("Sweep"), GuideHint.StickLR("Timing / amount"), GuideHint.A("Done"));
+            else
+                Say(step, "Paint: amount", "Hold the trigger and touch strokes. Amount: " + level.ToString("0.00"),
+                    GuideHint.Trigger("Touch"), GuideHint.StickLR("Timing / amount"), GuideHint.StickUD("Amount"), GuideHint.A("Done"));
+            yield return WaitFor(Btn.Trigger | Btn.Left | Btn.Right | Btn.Up | Btn.Down | Btn.A | Btn.Grip);
+            if (Aborted || pressed == Btn.A || pressed == Btn.Grip) yield break;
+            if (pressed == Btn.Left || pressed == Btn.Right) { timing = !timing; continue; }
+            if (pressed == Btn.Up || pressed == Btn.Down)
+            {
+                level = Mathf.Clamp(level + (pressed == Btn.Up ? 0.25f : -0.25f), 0.25f, 2f);
+                continue;
+            }
+
+            // One pass while the trigger is held.
+            var touched = new HashSet<GesturePlayback>();
+            GesturePlayback first = null;
+            float firstTime = 0f;
+            while (!Aborted && TriggerValue() > 0.3f)
+            {
+                if (TryReadHand(out Vector3 hand, out Quaternion unused))
+                    foreach (var pb in group)
+                    {
+                        if (pb == null || touched.Contains(pb) || !Near(pb.gameObject, hand, paintRadius)) continue;
+                        touched.Add(pb);
+                        if (!timing) pb.SetAmount(level);
+                        else if (first == null) { first = pb; firstTime = Time.time; }
+                        else pb.FollowClock(first.PlaybackPhase, pb.Speed, (Time.time - firstTime) * pb.Speed);
+                        Haptic(0.2f, 0.03f);
+                    }
+                yield return null;
+            }
+            Toast(touched.Count + (touched.Count == 1 ? " stroke painted" : " strokes painted"));
         }
     }
 

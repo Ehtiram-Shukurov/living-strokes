@@ -104,6 +104,8 @@ public class GesturePlayback : MonoBehaviour
     public float Swing { get; private set; }
     public float Settle { get; private set; }
     public float Stretch { get; private set; }
+    // How strongly this stroke follows its movement (Rope and Wave). 1 = as recorded. Set by painting in a group.
+    public float Amount { get; private set; } = 1f;
     bool UsesFollow(StrokeMotionMode mode) { return mode == StrokeMotionMode.Rope && HasFollow; }
     readonly List<Material> ownMaterials = new List<Material>();
 
@@ -132,8 +134,8 @@ public class GesturePlayback : MonoBehaviour
 
     public float AmplitudeFor(StrokeMotionMode mode)
     {
-        if (!FaithfulScale) return Amplitude;
-        return Mathf.Clamp(MaxDeviation * ScaleGain, MinAmplitude, MaxAmplitude);
+        if (!FaithfulScale) return Amplitude * Amount;
+        return Mathf.Clamp(MaxDeviation * ScaleGain, MinAmplitude, MaxAmplitude) * Amount;
     }
 
     // 0 = ends at half strength, 1 = ends still, 2 = no envelope, 3/4 = rope anchored at start/end, 5 = rope on a loop.
@@ -303,6 +305,13 @@ public class GesturePlayback : MonoBehaviour
             r.material.SetTexture("_FollowTex", followTex);
         SetMotionBounds();
         SetMode(Mode);
+    }
+
+    // Changes how strongly this stroke follows its movement, keeping its dials. 0.25 = stiff, 2 = loose.
+    public void SetAmount(float amount)
+    {
+        Amount = Mathf.Clamp(amount, 0.1f, 2f);
+        SetFollow(Lag, Swing, Settle, Stretch);   // re-bakes in meters and updates the materials
     }
 
     // Light for follow-through: from how fast the free end moves over the loop (same rule as MeasureHandSpeed).

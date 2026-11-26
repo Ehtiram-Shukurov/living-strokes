@@ -54,6 +54,9 @@ public class GestureRecorderSelfTest : MonoBehaviour
     bool sweep;   // true = the fake hand moves in a straight line instead of circles
     float sweepStart, handTime;
 
+    bool handPinned;      // true = the fake hand stays at pinnedHand (used to touch strokes)
+    Vector3 pinnedHand;
+
     IEnumerator MoveHand()
     {
         float t = 0f;
@@ -61,6 +64,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         {
             t += Time.deltaTime;
             handTime = t;
+            if (handPinned) { GestureRecorder.DebugHandPosition = pinnedHand; yield return null; continue; }
             GestureRecorder.DebugHandPosition = sweep
                 ? new Vector3(-0.3f + Mathf.Min((t - sweepStart) * 0.25f, 0.6f), 1.4f, 1f)
                 : new Vector3(Mathf.Cos(t * 3f) * 0.15f, 1.4f + Mathf.Sin(t * 3f) * 0.12f, 1f);
@@ -184,6 +188,44 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return Press(Right);
         yield return WaitTitle("Style:");
         Check(group.TrueForAll(p => p != null && p.Mode == group[0].Mode), "changing style changes the whole group");
+
+        // Paint timing: touch the right stroke, then the left one half a second later.
+        System.Func<int, Vector3> on = i => strokes[i].transform.TransformPoint(strokes[i].GetComponent<StrokeInfo>().centerline[10]);
+        yield return Press(B);
+        yield return WaitTitle("Paint: timing");
+        CheckShortText("Paint screen");
+        yield return new WaitForSeconds(0.4f);
+        handPinned = true;
+        pinnedHand = on(2);
+        GestureRecorder.DebugButtons = Trigger;
+        yield return new WaitForSeconds(0.1f);
+        float touchedFirst = Time.time;
+        yield return new WaitForSeconds(0.4f);
+        pinnedHand = on(0);
+        yield return new WaitForSeconds(0.2f);
+        GestureRecorder.DebugButtons = 0;
+        if (group.TrueForAll(p => p != null))
+        {
+            float lagLoops = group[2].PlaybackPhase - group[0].PlaybackPhase;
+            float expected = 0.4f * group[0].Speed;
+            Check(lagLoops > 0.6f * expected && lagLoops < 1.6f * expected,
+                  "a stroke touched later in the sweep moves later (" + lagLoops.ToString("0.00") + " loops, about " + expected.ToString("0.00") + " expected)");
+        }
+
+        // Paint amount: switch tool, lower the amount, touch the middle stroke.
+        yield return Press(Right);
+        yield return WaitTitle("Paint: amount");
+        yield return Press(Down);
+        yield return new WaitForSeconds(0.4f);
+        pinnedHand = on(1);
+        GestureRecorder.DebugButtons = Trigger;
+        yield return new WaitForSeconds(0.3f);
+        GestureRecorder.DebugButtons = 0;
+        handPinned = false;
+        if (group[1] != null) Check(Mathf.Abs(group[1].Amount - 0.75f) < 0.001f && Mathf.Abs(group[0].Amount - 1f) < 0.001f,
+                                    "painting amount changes only the touched stroke (" + group[1].Amount.ToString("0.00") + ")");
+        yield return Press(A);
+        yield return WaitTitle("Style:");
         yield return Press(Trigger);
         yield return new WaitForSeconds(1.2f);
         Check(!recorder.IsRecording && drawing.SelectedCount == 0, "saving ends the group and clears the selection");
