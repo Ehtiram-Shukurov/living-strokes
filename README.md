@@ -42,13 +42,15 @@ Right controller. The same buttons mean the same thing everywhere.
 | Button | Meaning | While drawing | After a stroke |
 |---|---|---|---|
 | Trigger | Yes, do it | Draw (harder = thicker) | Record (hold), save |
-| Grip | Back (while drawing: grab strokes) | Pick strokes (hold and touch) | Keep still, record again |
+| Grip | Back (while drawing: grab strokes) | Pick strokes (hold and touch); with trigger: move | Keep still, record again |
 | Thumbstick left / right | Change | Color | Move the still end |
 | Thumbstick up / down | More / less | Brush size | Speed |
 | A | More | | Same as last (record screen), More menu |
 | B | Delete, undo | Undo | Delete the new stroke |
 
 Strokes have a soft glow (Glow Shell on VRDrawing).
+
+Move and copy: while holding grip, hold the trigger and the picked strokes follow your hand, turning with it; their movement turns with them. Press A while moving to leave a copy there (copies farther away play a little later). B undoes it.
 
 Hold grip and touch one moving stroke to change it later without recording again; grip there records a new movement. B there deletes what you picked. B (while drawing) undoes the last motion change or deletion before it undoes strokes.
 

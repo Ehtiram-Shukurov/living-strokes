@@ -397,6 +397,99 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return null;
     }
 
+    // Picked strokes can be moved and turned, their movement turns with them, and copies can be left on the way.
+    IEnumerator CheckMoveAndCopy(Material mat)
+    {
+        var drawing = recorder.GetComponent<VRDrawing>();
+        var made = StrokeFactory.Build("SelfTestMove", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 4.2f, 1.5f));
+        var first = made.AddComponent<GesturePlayback>();
+        first.Init(Flick(), StrokeMotionMode.Rope, 1.5f);
+        first.SetFollow(0.1f, 0.6f, 0f);
+        string path = System.IO.Path.Combine(Application.temporaryCachePath, "selftest_move.json");
+        SceneStore.Save(new System.Collections.Generic.List<GameObject> { made }, drawing.artworkParent, path);
+        Destroy(made);
+        yield return null;
+        drawing.LoadScene(path);
+        yield return null;
+        System.IO.File.Delete(path);
+        if (drawing.Strokes.Count != 1) { Check(false, "a stroke to move (" + drawing.Strokes.Count + ")"); yield break; }
+
+        var stroke = drawing.Strokes[0];
+        var pb = stroke.GetComponent<GesturePlayback>();
+        System.Func<GameObject, Vector3> middle = s => s.transform.TransformPoint(s.GetComponent<StrokeInfo>().centerline[10]);
+        float peak = 0f, most = 0f;   // the loop moment when the free end is farthest from rest
+        for (int k = 0; k < 100; k++)
+        {
+            float far = pb.MotionAt(StrokeMotionMode.Rope, 1f, k / 100f).magnitude;
+            if (far > most) { most = far; peak = k / 100f; }
+        }
+        System.Func<GameObject, Vector3> tip = s => s.transform.TransformVector(s.GetComponent<GesturePlayback>().MotionAt(StrokeMotionMode.Rope, 1f, peak));
+        Vector3 at = middle(stroke), motion = tip(stroke), path0 = pb.RawPositions[40] - pb.RawPositions[0];
+        Check(motion.magnitude > 0.02f, "the free end is moving at the moment compared (" + (motion.magnitude * 100f).ToString("0.0") + " cm)");
+
+        Vector3 hand = at, shift = new Vector3(0.3f, 0.1f, 0f);
+        Quaternion turn = Quaternion.Euler(0f, 0f, 90f);
+        drawing.SelectNear(at);
+        drawing.BeginMove(hand, Quaternion.identity);
+        drawing.MoveTo(hand + shift, turn);
+        drawing.EndMove();
+        yield return null;
+        yield return null;
+        Check(!recorder.IsRecording && drawing.SelectedCount == 0, "after moving, letting go of grip does not start a recording");
+        Check((middle(stroke) - (at + shift)).magnitude < 0.002f, "the held point moves with the hand");
+        Check((tip(stroke) - turn * motion).magnitude < 0.001f, "the movement turns with the stroke");
+        Check((pb.RawPositions[40] - pb.RawPositions[0] - turn * path0).magnitude < 0.001f, "the recorded path turns with it");
+        var twin = SceneStore.Copy(stroke, drawing.artworkParent, mat);
+        yield return null;
+        Check(twin != null && (middle(twin) - middle(stroke)).magnitude < 0.001f && (tip(twin) - tip(stroke)).magnitude < 0.001f,
+              "a rebuilt copy of the moved stroke moves the same way (" + (twin != null ? ((tip(twin) - tip(stroke)).magnitude * 1000f).ToString("0.00") : "-") + " mm)");
+        Destroy(twin);
+
+        drawing.UndoLast();
+        yield return null;
+        Check((middle(stroke) - at).magnitude < 0.001f && (tip(stroke) - motion).magnitude < 0.001f, "B puts it back, movement and all");
+
+        // Leave a copy on the way.
+        drawing.SelectNear(at);
+        drawing.BeginMove(hand, Quaternion.identity);
+        drawing.MoveTo(hand + new Vector3(0.4f, 0f, 0f), Quaternion.identity);
+        drawing.LeaveCopy();
+        drawing.MoveTo(hand + new Vector3(0.8f, 0f, 0f), Quaternion.identity);
+        drawing.EndMove();
+        yield return null;
+        yield return null;
+        Check(drawing.Strokes.Count == 2, "A leaves a copy while moving (" + drawing.Strokes.Count + " strokes)");
+        if (drawing.Strokes.Count == 2)
+        {
+            var copy = drawing.Strokes[1];
+            var cp = copy.GetComponent<GesturePlayback>();
+            Check((middle(copy) - (at + new Vector3(0.4f, 0f, 0f))).magnitude < 0.002f
+                  && (middle(stroke) - (at + new Vector3(0.8f, 0f, 0f))).magnitude < 0.002f, "the copy stays where it was left, the original goes on");
+            float behind = pb.PlaybackPhase - (cp != null ? cp.PlaybackPhase : 0f);
+            Check(cp != null && cp.Swing == pb.Swing && Mathf.Abs(behind - 0.4f * recorder.sameMovementLag) < 0.02f,
+                  "the copy moves the same way, a little later (" + behind.ToString("0.00") + " of a loop)");
+            drawing.UndoLast();
+            yield return null;
+            Check((middle(stroke) - at).magnitude < 0.001f && drawing.Strokes.Count == 2, "B first moves the original back");
+            drawing.UndoLast();
+            yield return null;
+            Check(drawing.Strokes.Count == 1 && copy == null, "B again removes the copy");
+        }
+
+        // A tap on the trigger moves nothing, and letting go of grip still opens the stroke.
+        drawing.SelectNear(at);
+        drawing.BeginMove(hand, Quaternion.identity);
+        drawing.MoveTo(hand + new Vector3(0.003f, 0f, 0f), Quaternion.identity);
+        drawing.EndMove();
+        yield return null;
+        yield return WaitTitle("Style: Rope");
+        Check((middle(stroke) - at).magnitude < 0.001f, "a trigger tap moves nothing");
+        yield return Press(Trigger);
+        yield return new WaitForSeconds(1.2f);
+        drawing.DeleteAll();
+        yield return null;
+    }
+
     // A recorded take is saved with what the controller really tracked, and copies are not saved again.
     IEnumerator CheckExport(Material mat)
     {
@@ -413,7 +506,10 @@ public class GestureRecorderSelfTest : MonoBehaviour
         var stroke = StrokeFactory.Build("SelfTestExport", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 1.8f, 1.5f));
         recorder.StartRecording(stroke);
         sweepStart = handTime + 0.4f;
-        yield return HoldTrigger(1.0f);
+        StartCoroutine(HoldTrigger(1.0f));
+        yield return new WaitForSeconds(0.9f);
+        System.Threading.Thread.Sleep(300);               // a dropped frame in the middle of the take must not bend its timing
+        yield return new WaitForSeconds(0.6f);
         yield return WaitTitle("Style:");
         yield return Press(Trigger);
         yield return new WaitForSeconds(1.2f);
@@ -975,6 +1071,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         CheckFollowThrough(mat);
         yield return CheckSaveLoad(mat);
         yield return CheckDeleteAndRecover(mat);
+        yield return CheckMoveAndCopy(mat);
         CheckBending(mat);
         yield return CheckGlitches(stroke, circle);
 

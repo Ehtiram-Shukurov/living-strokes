@@ -72,6 +72,23 @@ public static class SceneStore
     // space: the drawing's parent (positions are stored relative to it), or null for world space.
     public static int Save(List<GameObject> strokes, Transform space, string path)
     {
+        var file = Describe(strokes, space);
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        File.WriteAllText(path + ".partial", JsonUtility.ToJson(file));
+        if (File.Exists(path)) File.Delete(path);
+        File.Move(path + ".partial", path);   // never leave a half-written file behind
+        return file.strokes.Count;
+    }
+
+    // A second stroke with the same shape, colors and movement, in the same place. Null if it has nothing to copy.
+    public static GameObject Copy(GameObject stroke, Transform space, Material baseMaterial)
+    {
+        var made = Build(Describe(new List<GameObject> { stroke }, space), space, baseMaterial);
+        return made.Count > 0 ? made[0] : null;
+    }
+
+    static SceneFile Describe(List<GameObject> strokes, Transform space)
+    {
         var file = new SceneFile();
         Quaternion toLocal = space != null ? Quaternion.Inverse(space.rotation) : Quaternion.identity;
         foreach (var go in strokes)
@@ -112,19 +129,19 @@ public static class SceneStore
             }
             file.strokes.Add(d);
         }
-        Directory.CreateDirectory(Path.GetDirectoryName(path));
-        File.WriteAllText(path + ".partial", JsonUtility.ToJson(file));
-        if (File.Exists(path)) File.Delete(path);
-        File.Move(path + ".partial", path);   // never leave a half-written file behind
-        return file.strokes.Count;
+        return file;
     }
 
     // Builds the strokes under 'space' and starts their movement where it was saved. Returns the new strokes.
     public static List<GameObject> Load(string path, Transform space, Material baseMaterial)
     {
+        if (path == null || !File.Exists(path)) return new List<GameObject>();
+        return Build(JsonUtility.FromJson<SceneFile>(File.ReadAllText(path)), space, baseMaterial);
+    }
+
+    static List<GameObject> Build(SceneFile file, Transform space, Material baseMaterial)
+    {
         var made = new List<GameObject>();
-        if (path == null || !File.Exists(path)) return made;
-        var file = JsonUtility.FromJson<SceneFile>(File.ReadAllText(path));
         if (file == null || file.strokes == null) return made;
         Quaternion toWorld = space != null ? space.rotation : Quaternion.identity;
         bool export = GesturePlayback.ExportOnInit;

@@ -313,6 +313,18 @@ public class GesturePlayback : MonoBehaviour
         SetMode(Mode);
     }
 
+    // Call after the stroke was moved from oldPosition to newPosition and turned by 'turn'. The drawn motion is stored in
+    // stroke space and follows by itself; this moves the recorded hand path too, so saving, copying and undo agree.
+    public void Relocate(Vector3 oldPosition, Vector3 newPosition, Quaternion turn)
+    {
+        if (RawPositions != null)
+            for (int i = 0; i < RawPositions.Count; i++)
+                RawPositions[i] = newPosition + turn * (RawPositions[i] - oldPosition);
+        if (RawRotations != null)
+            for (int i = 0; i < RawRotations.Count; i++)
+                RawRotations[i] = turn * RawRotations[i];
+    }
+
     // Puts the still end of a Rope stroke where drawing started, or at the other end. No effect on closed shapes.
     public void SetAnchor(bool atStart)
     {
