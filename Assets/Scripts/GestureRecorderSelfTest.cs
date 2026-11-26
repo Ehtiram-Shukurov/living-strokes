@@ -486,6 +486,24 @@ public class GestureRecorderSelfTest : MonoBehaviour
             Check(atAnchor < 0.002f, "the anchored end stays still (" + atAnchor.ToString("0.000") + " m)");
         }
 
+        // Feel screen: dials change the stroke live and stay for the next strokes.
+        yield return Press(A);
+        yield return WaitTitle("Feel: Lag");
+        yield return Press(Right);                         // Lag 0.05
+        yield return Press(Down);                          // pick Swing
+        yield return WaitTitle("Feel: Swing");
+        yield return Press(Right);
+        yield return Press(Right);                         // Swing 0.2
+        if (pb != null)
+            Check(pb.HasFollow && Mathf.Abs(pb.Lag - 0.05f) < 0.001f && Mathf.Abs(pb.Swing - 0.2f) < 0.001f,
+                  "the Feel dials change the stroke live (lag " + pb.Lag.ToString("0.00") + ", swing " + pb.Swing.ToString("0.0") + ")");
+        CheckShortText("Feel screen");
+        yield return Press(A);                             // done
+        yield return WaitTitle("Style: Rope");
+        Check(Mathf.Abs(recorder.followLag - 0.05f) < 0.001f && Mathf.Abs(recorder.followSwing - 0.2f) < 0.001f, "the dials are kept for the next strokes");
+        recorder.followLag = recorder.followSwing = recorder.followSettle = 0f;   // the rest of the test uses plain Rope
+        if (pb != null) pb.SetFollow(0f, 0f, 0f);
+
         yield return Press(Right);                         // Rope -> Pulse
         yield return WaitTitle("Style: Pulse");
         Check(GameObject.Find("StillEndDot") == null, "no still-end dot for Pulse");

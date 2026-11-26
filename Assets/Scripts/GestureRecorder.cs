@@ -7,7 +7,8 @@ using TMPro;
 // Runs the steps after a stroke is drawn:
 //   1. Record        hold the trigger and move your hand, let go to stop. Grip = leave it still, B = delete it,
 //                    A = give it the same movement as the last saved stroke
-//   2. Style         thumbstick left/right = style, thumbstick up/down = faster/slower, Trigger = save, Grip = record again
+//   2. Style         thumbstick left/right = style, thumbstick up/down = faster/slower, Trigger = save, Grip = record again,
+//                    A (Rope only) = Feel: thumbstick up/down picks Lag, Swing or Settle, left/right changes it, A = done
 // The same buttons mean the same thing everywhere: Trigger = yes, Grip = no or back, thumbstick = choose or adjust, B = undo.
 public class GestureRecorder : MonoBehaviour
 {
@@ -92,6 +93,7 @@ public class GestureRecorder : MonoBehaviour
     List<Quaternion> lastRotations;
     float lastSeconds;
     StrokeMotionMode lastMode;
+    float lastLag, lastSwing, lastSettle;
     GesturePlayback lastSource;
     Vector3 lastStart;
 
@@ -157,6 +159,9 @@ public class GestureRecorder : MonoBehaviour
         if (playback == null) playback = stroke.AddComponent<GesturePlayback>();
         ApplyStrokeSettings();
         GesturePlayback.ExportOnInit = false;   // a copy is not a new take
+        GesturePlayback.FollowLag = lastLag;    // and it moves with the same feel as the one it copies
+        GesturePlayback.FollowSwing = lastSwing;
+        GesturePlayback.FollowSettle = lastSettle;
         playback.Init(lastPositions, lastMode, lastSeconds, lastRotations);
         if (lastSource != null)
             playback.FollowClock(lastSource.PlaybackPhase, lastSource.Speed,
@@ -424,12 +429,21 @@ public class GestureRecorder : MonoBehaviour
             while (!Aborted)
             {
                 ShowStillDot(motionMode == StrokeMotionMode.Rope);
-                Say("STEP 2 OF 2", "Style: " + GesturePlayback.ModeTitle(motionMode),
-                    GesturePlayback.ModeDescription(motionMode) + "\nOne loop: " + (1f / Mathf.Max(playback.Speed, 0.001f)).ToString("0.0") + " s",
-                    GuideHint.StickLR("Style"), GuideHint.StickUD("Speed"), GuideHint.Trigger("Save"), GuideHint.Grip("Record again"));
-                yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.Left | Btn.Right | Btn.Up | Btn.Down);
+                bool rope = motionMode == StrokeMotionMode.Rope;
+                string body = GesturePlayback.ModeDescription(motionMode) + "\nOne loop: " + (1f / Mathf.Max(playback.Speed, 0.001f)).ToString("0.0") + " s";
+                if (rope)
+                    Say("STEP 2 OF 2", "Style: Rope", body,
+                        GuideHint.StickLR("Style"), GuideHint.StickUD("Speed"), GuideHint.A("Feel"), GuideHint.Trigger("Save"), GuideHint.Grip("Record again"));
+                else
+                    Say("STEP 2 OF 2", "Style: " + GesturePlayback.ModeTitle(motionMode), body,
+                        GuideHint.StickLR("Style"), GuideHint.StickUD("Speed"), GuideHint.Trigger("Save"), GuideHint.Grip("Record again"));
+                yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.Left | Btn.Right | Btn.Up | Btn.Down | (rope ? Btn.A : Btn.None));
                 if (Aborted) break;
-                if (pressed == Btn.Left || pressed == Btn.Right)
+                if (pressed == Btn.A)
+                {
+                    yield return TuneFeel(playback);
+                }
+                else if (pressed == Btn.Left || pressed == Btn.Right)
                 {
                     motionMode = pressed == Btn.Right ? GesturePlayback.NextMode(motionMode) : GesturePlayback.PreviousMode(motionMode);
                     playback.SetMode(motionMode);
@@ -461,6 +475,9 @@ public class GestureRecorder : MonoBehaviour
                     lastRotations = recordedRotations != null ? new List<Quaternion>(recordedRotations) : takeRotations;
                     lastSeconds = playback.RecordedDuration;
                     lastMode = playback.Mode;
+                    lastLag = playback.Lag;
+                    lastSwing = playback.Swing;
+                    lastSettle = playback.Settle;
                     lastSource = playback;
                     lastStart = StartPoint(stroke);
                     break;
@@ -471,6 +488,49 @@ public class GestureRecorder : MonoBehaviour
         // Wait until all buttons are released so a held trigger does not start a new stroke right away.
         while (AnyHeld()) yield return null;
         Finish();
+    }
+
+    // Feel screen for Rope: three dials that change how the stroke follows your movement, shown live.
+    // The values stay for the next strokes until you change them again.
+    static readonly string[] DialNames = { "Lag", "Swing", "Settle" };
+    static readonly float[] DialStep = { 0.05f, 0.1f, 0.25f };
+    static readonly float[] DialMax = { 0.4f, 1f, 1.5f };
+    int dial;
+
+    float DialValue(int i) { return i == 0 ? followLag : (i == 1 ? followSwing : followSettle); }
+
+    void SetDial(int i, float value)
+    {
+        value = Mathf.Clamp(Mathf.Round(value / DialStep[i]) * DialStep[i], 0f, DialMax[i]);
+        if (i == 0) followLag = value; else if (i == 1) followSwing = value; else followSettle = value;
+    }
+
+    static string DialText(int i, float v)
+    {
+        if (i == 1) return v <= 0f ? "off" : v.ToString("0.0");
+        return v <= 0f ? "off" : v.ToString("0.00") + " s";
+    }
+
+    IEnumerator TuneFeel(GesturePlayback playback)
+    {
+        while (!Aborted)
+        {
+            string body = "";
+            for (int i = 0; i < DialNames.Length; i++)
+                body += (i == dial ? "> " : "   ") + DialNames[i] + ": " + DialText(i, DialValue(i)) + (i < DialNames.Length - 1 ? "\n" : "");
+            Say("STEP 2 OF 2", "Feel: " + DialNames[dial], body,
+                GuideHint.StickUD("Pick"), GuideHint.StickLR("Less / more"), GuideHint.A("Done"));
+            yield return WaitFor(Btn.A | Btn.Trigger | Btn.Up | Btn.Down | Btn.Left | Btn.Right);
+            if (Aborted) yield break;
+            if (pressed == Btn.A || pressed == Btn.Trigger) yield break;
+            if (pressed == Btn.Up || pressed == Btn.Down)
+            {
+                dial = (dial + (pressed == Btn.Down ? 1 : DialNames.Length - 1)) % DialNames.Length;
+                continue;
+            }
+            SetDial(dial, DialValue(dial) + (pressed == Btn.Right ? 1f : -1f) * DialStep[dial]);
+            playback.SetFollow(followLag, followSwing, followSettle);
+        }
     }
 
     // Record the movement: hold the trigger, move, let go. The stroke stays still meanwhile, so you only see your own

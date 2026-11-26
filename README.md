@@ -21,7 +21,7 @@ Instructions appear on a panel that floats a little to the left of your view, be
 
 1. **Draw** — hold the right trigger and move. Press harder for a thicker line. Strokes are smoothed, round and tapered
 2. **Record your movement** — hold the trigger, move your hand the way the stroke should move, let go. Grip keeps it as a still drawing instead, B deletes it, A gives it the same movement as the last saved stroke (strokes farther away play it a little later). A white dot marks the end Rope keeps still. A thin line shows where your controller has been. The stroke stays still while you record (also when you record again), so you only see your own movement
-3. **Pick a style and save** — flick the thumbstick left or right to switch styles live on your stroke, up or down for faster or slower, trigger to save, grip to record again
+3. **Pick a style and save** — flick the thumbstick left or right to switch styles live on your stroke, up or down for faster or slower, trigger to save, grip to record again. On Rope, press A for **Feel**: up/down picks Lag (the free end trails behind), Swing (it swings past and back) or Settle (a still pause so it comes to rest), left/right changes it, A when done. All off = plain Rope
 
 Styles:
 - **Rope** (default) — like a rope you shake: one end of the stroke stays still and your movement runs down to the free end, which moves as far as your hand did. On a closed loop the join stays still
