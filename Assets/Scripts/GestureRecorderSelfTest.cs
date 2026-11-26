@@ -152,6 +152,46 @@ public class GestureRecorderSelfTest : MonoBehaviour
         Check(Mathf.Abs(behind - 0.6f * recorder.sameMovementLag) < 0.01f, "the farther stroke plays it later (" + behind.ToString("0.00") + " of a loop)");
     }
 
+    // Hold grip, touch strokes, let go: one movement for all of them, farther ones later.
+    IEnumerator CheckGroup(Material mat)
+    {
+        var drawing = recorder.GetComponent<VRDrawing>();
+        if (drawing == null) { Check(false, "the recorder has a VRDrawing for groups"); yield break; }
+        var strokes = new System.Collections.Generic.List<GameObject>();
+        for (int i = 0; i < 3; i++)
+            strokes.Add(StrokeFactory.Build("SelfTestGroup" + i, mat, 40, 0.2f, 0.01f, null, new Vector3(-0.3f + 0.3f * i, 2.4f, 1.5f)));
+        foreach (var s in strokes) drawing.SelectNear(s.transform.TransformPoint(s.GetComponent<StrokeInfo>().centerline[10]));
+        Check(drawing.SelectedCount == 3, "touching strokes selects them (" + drawing.SelectedCount + ")");
+        Check(Mathf.Approximately(strokes[0].GetComponentInChildren<MeshRenderer>().material.GetFloat("_Highlight"), 1f), "selected strokes are shown lighter");
+        yield return null;                                 // grip is not held, so the selection ends and the group starts
+        yield return WaitTitle("Hold the trigger and move");
+        Check(recorder.IsRecording, "letting go of grip starts one recording for the group");
+        yield return HoldTrigger(0.8f);
+        yield return WaitTitle("Style:");
+        var group = strokes.ConvertAll(s => s.GetComponent<GesturePlayback>());
+        Check(group.TrueForAll(p => p != null), "every stroke in the group gets the movement");
+        if (group.TrueForAll(p => p != null))
+        {
+            bool same = true;
+            for (int i = 1; i < 3; i++) same &= group[i].Offsets.Length == group[0].Offsets.Length && (group[i].Offsets[5] - group[0].Offsets[5]).sqrMagnitude < 1e-10f;
+            Check(same, "they share the same movement");
+            Vector3 start = group[0].RawPositions[0];
+            float d0 = Vector3.Distance(strokes[0].transform.TransformPoint(strokes[0].GetComponent<StrokeInfo>().centerline[0]), start);
+            float d2 = Vector3.Distance(strokes[2].transform.TransformPoint(strokes[2].GetComponent<StrokeInfo>().centerline[0]), start);
+            float behind = group[0].PlaybackPhase - group[2].PlaybackPhase;
+            Check(Mathf.Abs(behind - (d2 - d0) * recorder.sameMovementLag) < 0.01f, "farther strokes in the group play it later (" + behind.ToString("0.00") + " of a loop)");
+        }
+        yield return Press(Right);
+        yield return WaitTitle("Style:");
+        Check(group.TrueForAll(p => p != null && p.Mode == group[0].Mode), "changing style changes the whole group");
+        yield return Press(Trigger);
+        yield return new WaitForSeconds(1.2f);
+        Check(!recorder.IsRecording && drawing.SelectedCount == 0, "saving ends the group and clears the selection");
+        Check(Mathf.Approximately(strokes[0].GetComponentInChildren<MeshRenderer>().material.GetFloat("_Highlight"), 0f), "the strokes are no longer shown as selected");
+        yield return Press(Left);                          // leave the style where the rest of the test expects it
+        foreach (var s in strokes) Destroy(s);
+    }
+
     // A recorded take is saved with what the controller really tracked, and copies are not saved again.
     IEnumerator CheckExport(Material mat)
     {
@@ -633,6 +673,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return new WaitForSeconds(1.2f);
 
         yield return CheckSameAsLast(mat);
+        yield return CheckGroup(mat);
         yield return CheckExport(mat);
         CheckLight(mat);
         CheckFollowThrough(mat);

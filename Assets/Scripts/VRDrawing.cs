@@ -95,12 +95,70 @@ public class VRDrawing : MonoBehaviour
         if (triggerPressed && !isDrawing && !busy && !isMenuOpen) StartStroke();
         else if (!triggerPressed && isDrawing) EndStroke();
 
+        rightController.TryGetFeatureValue(CommonUsages.gripButton, out bool grip);
+        if (grip && !isDrawing && !busy && !isMenuOpen && brushTransform != null && StrokeInfo.Finite(brushTransform.position))
+            SelectNear(brushTransform.position);
+        else if (selected.Count > 0 && !busy && !grip) EndSelection();
+
         if (isDrawing) UpdateStroke(triggerValue);
-        else if (!busy && !isMenuOpen) HandleIdleControls(b, stick);
+        else if (!busy && !isMenuOpen && selected.Count == 0) HandleIdleControls(b, stick);
         else stickXArmed = false;
 
         prevB = b;
         UpdateCursor(busy);
+    }
+
+    // ---------- selecting several strokes (hold grip and touch them) ----------
+
+    public float selectRadius = 0.04f;
+    readonly List<GameObject> selected = new List<GameObject>();
+    public int SelectedCount { get { return selected.Count; } }
+
+    // Adds every stroke whose line passes within selectRadius of the point. Returns how many are selected.
+    public int SelectNear(Vector3 point)
+    {
+        int before = selected.Count;
+        foreach (var info in FindObjectsByType<StrokeInfo>(FindObjectsSortMode.None))
+        {
+            if (selected.Contains(info.gameObject)) continue;
+            Vector3 local = info.transform.InverseTransformPoint(point);
+            float r = selectRadius / Mathf.Max(info.transform.lossyScale.x, 1e-4f);
+            foreach (var p in info.centerline)
+                if ((p - local).sqrMagnitude < r * r)
+                {
+                    selected.Add(info.gameObject);
+                    SetHighlight(info.gameObject, true);
+                    break;
+                }
+        }
+        if (selected.Count != before)
+        {
+            rightController.SendHapticImpulse(0, 0.25f, 0.03f);
+            if (GuidePanel.Instance != null)
+                GuidePanel.Instance.Show("GROUP", selected.Count + (selected.Count == 1 ? " stroke selected" : " strokes selected"),
+                    "Keep holding grip and touch more. Let go to give them one movement.", GuideHint.Grip("Hold and touch"));
+        }
+        return selected.Count;
+    }
+
+    // Grip released: the selected strokes get one movement together.
+    public void EndSelection()
+    {
+        var list = new List<GameObject>(selected);
+        if (recorder != null && list.Count > 0) recorder.StartGroup(list);
+        else ClearSelection();
+    }
+
+    public void ClearSelection()
+    {
+        foreach (var s in selected) if (s != null) SetHighlight(s, false);
+        selected.Clear();
+    }
+
+    static void SetHighlight(GameObject stroke, bool on)
+    {
+        foreach (var r in stroke.GetComponentsInChildren<MeshRenderer>())
+            r.material.SetFloat("_Highlight", on ? 1f : 0f);
     }
 
     // Right thumbstick click switches the travelling light. Ignored with the left one (both start the benchmark).

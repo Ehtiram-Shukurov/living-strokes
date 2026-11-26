@@ -47,6 +47,8 @@ Right controller. The same buttons mean the same thing everywhere.
 | Thumbstick up / down | More / less | Brush size | Speed |
 | B | Undo | Undo last stroke | Delete the new stroke |
 
+Hold grip and touch strokes to select several (they turn lighter), then let go and perform one movement: all of them get it, starting with the ones nearest where your hand began, so it travels through them like a wave.
+
 Left hand menu (look at your left palm): passthrough toggle and delete all.
 Right thumbstick click: travelling light on or off (parts of a stroke brighten while they play a fast part of your movement).
 Left thumbstick click: photo mode, hides the instruction panel and the brush dot for screenshots and videos.

@@ -45,6 +45,8 @@ Shader "Custom/LivingStroke_GPU"
         _FollowMode ("Follow-through", Float) = 0.0
         // Stretch (follow-through, open Rope only): baked into the texture; alpha says how much thinner the tube gets.
         _Stretch ("Stretch", Float) = 0.0
+        // 1 = selected for a group (shown lighter).
+        _Highlight ("Highlight", Float) = 0.0
     }
     SubShader
     {
@@ -104,6 +106,7 @@ Shader "Custom/LivingStroke_GPU"
                 float _PinFar;
                 float _FollowMode;
                 float _Stretch;
+                float _Highlight;
                 float4 _FollowTex_TexelSize;
             CBUFFER_END
 
@@ -331,6 +334,7 @@ Shader "Custom/LivingStroke_GPU"
                     col.rgb = (half3)c;
                 }
                 col.rgb = (half3)lerp(col.rgb, float3(1.0, 1.0, 1.0), 0.75 * saturate(IN.glow));
+                col.rgb = (half3)lerp(col.rgb, float3(1.0, 1.0, 1.0), 0.45 * _Highlight);
                 return col;
             }
             ENDHLSL
