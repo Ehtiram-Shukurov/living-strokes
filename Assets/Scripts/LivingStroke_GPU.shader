@@ -47,18 +47,19 @@ Shader "Custom/LivingStroke_GPU"
         _Stretch ("Stretch", Float) = 0.0
         // 1 = selected for a group (shown lighter).
         _Highlight ("Highlight", Float) = 0.0
+        // Two colors: the stroke fades from _BaseColor at its start to _ColorEnd at its end when _Gradient is 1.
+        _ColorEnd ("End Color", Color) = (1,1,1,1)
+        _Gradient ("Two Colors", Float) = 0.0
+        // Glow: a see-through shell around the stroke, brighter at its edges and where the travelling light is.
+        _Shell ("Glow Shell", Float) = 0.0
+        _ShellWidth ("Glow Width", Float) = 0.008
     }
     SubShader
     {
         Tags { "RenderType"="Opaque" "RenderPipeline"="UniversalPipeline" }
         LOD 100
 
-        Pass
-        {
-            HLSLPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
-            #pragma multi_compile_instancing
+        HLSLINCLUDE
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 
             struct Attributes
@@ -107,6 +108,10 @@ Shader "Custom/LivingStroke_GPU"
                 float _FollowMode;
                 float _Stretch;
                 float _Highlight;
+                half4 _ColorEnd;
+                float _Gradient;
+                float _Shell;
+                float _ShellWidth;
                 float4 _FollowTex_TexelSize;
             CBUFFER_END
 
@@ -230,21 +235,16 @@ Shader "Custom/LivingStroke_GPU"
                 return v * c + cross(k, v) + k * (dot(k, v) / (1.0 + c));
             }
 
-            Varyings vert(Attributes IN)
+            // The moving stroke: where this vertex is now, its normal, and how much travelling light it has.
+            void Deform(Attributes IN, out float3 animatedPos, out float3 normalOS, out float glow)
             {
-                Varyings OUT;
-
-                UNITY_SETUP_INSTANCE_ID(IN);
-                UNITY_TRANSFER_INSTANCE_ID(IN, OUT);
-                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(OUT);
-
                 float timeOffset = _StartPhase + (_Time.y - _ClockStart) * _Speed;
                 // Slight drift between cycles so the loop does not look like a recording on repeat.
                 float vary = 1.0 + _Variation * sin(timeOffset * 6.2831853 * 0.37 + 1.3);
                 timeOffset += _Variation * 0.04 * sin(timeOffset * 6.2831853 * 0.23);
-                float3 animatedPos;
-                float3 normalOS = IN.normalOS;
-                float glow = 0.0;
+                animatedPos = IN.positionOS.xyz;
+                normalOS = IN.normalOS;
+                glow = 0.0;
 
                 if (_ShakeMode > 0.5)
                 {
@@ -305,6 +305,22 @@ Shader "Custom/LivingStroke_GPU"
                     animatedPos = IN.positionOS.xyz;   // still: drawn as it is, or already moved on the CPU
                 }
 
+            }
+
+            half4 StrokeColor(float u)
+            {
+                return lerp(_BaseColor, _ColorEnd, saturate(u) * _Gradient);
+            }
+
+            Varyings vert(Attributes IN)
+            {
+                Varyings OUT;
+                UNITY_SETUP_INSTANCE_ID(IN);
+                UNITY_TRANSFER_INSTANCE_ID(IN, OUT);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(OUT);
+                float3 animatedPos, normalOS;
+                float glow;
+                Deform(IN, animatedPos, normalOS, glow);
                 OUT.positionHCS = TransformObjectToHClip(animatedPos);
                 OUT.positionWS = TransformObjectToWorld(animatedPos);
                 OUT.uv = IN.uv;
@@ -313,11 +329,50 @@ Shader "Custom/LivingStroke_GPU"
                 return OUT;
             }
 
+            // Glow shell: the same moving stroke, pushed out along its normals. Off = every vertex collapses to one point.
+            Varyings vertShell(Attributes IN)
+            {
+                Varyings OUT;
+                UNITY_SETUP_INSTANCE_ID(IN);
+                UNITY_TRANSFER_INSTANCE_ID(IN, OUT);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(OUT);
+                OUT.positionHCS = float4(0, 0, 0, 1);
+                OUT.positionWS = float3(0, 0, 0);
+                OUT.uv = IN.uv;
+                OUT.glow = 0.0;
+                OUT.normalWS = float3(0, 1, 0);
+                if (_Shell > 0.5)
+                {
+                    float3 animatedPos, normalOS;
+                    float glow;
+                    Deform(IN, animatedPos, normalOS, glow);
+                    animatedPos += normalize(normalOS) * _ShellWidth * (1.0 + 1.5 * saturate(glow));
+                    OUT.positionHCS = TransformObjectToHClip(animatedPos);
+                    OUT.positionWS = TransformObjectToWorld(animatedPos);
+                    OUT.glow = glow;
+                    OUT.normalWS = TransformObjectToWorldNormal(normalOS);
+                }
+                return OUT;
+            }
+
+            half4 fragShell(Varyings IN) : SV_Target
+            {
+                UNITY_SETUP_INSTANCE_ID(IN);
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(IN);
+                float3 n = normalize(IN.normalWS);
+                float3 v = normalize(_WorldSpaceCameraPos.xyz - IN.positionWS);
+                float rim = 1.0 - saturate(abs(dot(n, v)));
+                // Brightest just outside the stroke, fading to nothing at the shell's own edge: a halo, not an outline.
+                float strength = 4.0 * rim * (1.0 - rim) * (0.45 + 0.55 * saturate(IN.glow));
+                half3 c = lerp(StrokeColor(IN.uv.x).rgb, half3(1, 1, 1), 0.3 * saturate(IN.glow)) * strength;
+                return half4(c, 0);
+            }
+
             half4 frag(Varyings IN) : SV_Target
             {
                 UNITY_SETUP_INSTANCE_ID(IN);
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(IN);
-                half4 col = _BaseColor;
+                half4 col = StrokeColor(IN.uv.x);
                 if (_Lighting > 0.5)
                 {
                     float3 n = normalize(IN.normalWS);
@@ -337,6 +392,29 @@ Shader "Custom/LivingStroke_GPU"
                 col.rgb = (half3)lerp(col.rgb, float3(1.0, 1.0, 1.0), 0.45 * _Highlight);
                 return col;
             }
+        ENDHLSL
+
+        Pass
+        {
+            Name "Body"
+            HLSLPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma multi_compile_instancing
+            ENDHLSL
+        }
+
+        Pass
+        {
+            // Drawn after the body (URP draws SRPDefaultUnlit, then UniversalForward). Adds light, never hides anything.
+            Name "Glow"
+            Tags { "LightMode" = "UniversalForward" }
+            Blend One One
+            ZWrite Off
+            HLSLPROGRAM
+            #pragma vertex vertShell
+            #pragma fragment fragShell
+            #pragma multi_compile_instancing
             ENDHLSL
         }
     }

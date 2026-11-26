@@ -773,6 +773,8 @@ class RecordingTrail
             mat.SetFloat("_Amplitude", 0f);
             mat.SetFloat("_RigidMode", 0f);
             mat.SetFloat("_ShakeMode", 0f);
+            mat.SetFloat("_Shell", 0f);
+            mat.SetFloat("_Gradient", 0f);
             mat.SetFloat("_LightRange", 0f);
             go.GetComponent<MeshRenderer>().sharedMaterial = mat;
         }
