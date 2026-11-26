@@ -762,7 +762,8 @@ public class GestureRecorder : MonoBehaviour
             var rawPos = new List<Vector3>();
             var rawRot = new List<Quaternion>();
             var rawTimes = new List<float>();
-            float elapsed = 0f;
+            // Each sample is stamped with the time of the frame it was read in, so a dropped frame does not bend the timing.
+            float started = Time.time, elapsed = 0f;
             var trail = showTrail ? new RecordingTrail(currentStroke, trailColor, trailWidth) : null;
 
             while (TriggerValue() > 0.3f && elapsed < recordDuration)
@@ -779,8 +780,8 @@ public class GestureRecorder : MonoBehaviour
                 if (g != null)
                     g.ShowRecording("STEP 1 OF 2", "Recording", "Let go to finish.",
                         elapsed / recordDuration, recordDuration - elapsed);
-                elapsed += Time.deltaTime;
                 yield return null;
+                elapsed = Time.time - started;
             }
             Haptic(0.6f, 0.08f);
             if (trail != null) trail.Destroy();
