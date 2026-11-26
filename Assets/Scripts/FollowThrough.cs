@@ -12,6 +12,9 @@ public static class FollowThrough
 {
     public const int Points = 32;
     public static float TipHz = 2.5f;
+    // Points whose spring would swing faster than this follow their target exactly. They sit next to the still end, where
+    // the spring changes almost nothing but would need many tiny time steps (the bake took 66 ms per stroke before).
+    public static float StiffHz = 12f;
 
     public static bool IsOff(float lag, float swing, float settle) { return lag <= 0f && swing <= 0f && settle <= 0f; }
 
@@ -93,15 +96,16 @@ public static class FollowThrough
         float zeta = 1f - 0.85f * Mathf.Clamp01(swing);
         var w = new float[Points];
         float wMax = 0f;
+        float wStiff = 2f * Mathf.PI * StiffHz;
         for (int i = 0; i < Points; i++)
         {
             float u = i / (Points - 1f);
             float ua = anchorEnd == 5 ? 1f - Mathf.Abs(2f * u - 1f) : (anchorEnd == 4 ? 1f - u : u);
             w[i] = 2f * Mathf.PI * TipHz / Mathf.Max(ua, 0.5f / Points);
-            wMax = Mathf.Max(wMax, w[i]);
+            if (w[i] <= wStiff) wMax = Mathf.Max(wMax, w[i]);
         }
         float dt = loopSeconds / frames;
-        int sub = Mathf.CeilToInt(dt * wMax / 0.25f);
+        int sub = Mathf.Max(4, Mathf.CeilToInt(dt * wMax / 0.35f));
         float h = dt / sub;
         var x = new Vector3[Points];
         var v = new Vector3[Points];
@@ -118,17 +122,20 @@ public static class FollowThrough
                     float f = (s + 0.5f) / sub;
                     for (int i = 0; i < Points; i++)
                     {
+                        if (w[i] > wStiff) continue;
                         Vector3 r = Vector3.LerpUnclamped(target[a + i], target[b + i], f);
-                        Vector3 acc = w[i] * w[i] * (r - x[i]) - 2f * zeta * w[i] * v[i];
-                        v[i] += acc * h;
-                        x[i] += v[i] * h;
+                        // Second-order step (half move, push, half move), so large time steps stay accurate.
+                        Vector3 mid = x[i] + v[i] * (0.5f * h);
+                        float damp = h * zeta * w[i];
+                        v[i] = (v[i] * (1f - damp) + w[i] * w[i] * h * (r - mid)) / (1f + damp);
+                        x[i] = mid + v[i] * (0.5f * h);
                     }
                 }
-                for (int i = 0; i < Points; i++) output[b + i] = x[i];
+                for (int i = 0; i < Points; i++) output[b + i] = w[i] > wStiff ? target[b + i] : x[i];
             }
             float change = 0f;
             for (int j = 0; j < output.Length; j++) change = Mathf.Max(change, (output[j] - previous[j]).sqrMagnitude);
-            if (loop > 0 && change < 1e-12f) break;
+            if (loop > 0 && change < 4e-8f) break;     // under 0.2 mm from the loop before
             System.Array.Copy(output, previous, output.Length);
         }
         return output;
