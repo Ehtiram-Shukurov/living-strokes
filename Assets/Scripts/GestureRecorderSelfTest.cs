@@ -390,6 +390,68 @@ public class GestureRecorderSelfTest : MonoBehaviour
         Destroy(stroke);
     }
 
+    // Save a small scene (Rope with Feel dials and amount, Pulse a bit later in its loop, a still two-color stroke),
+    // delete it, load it: shapes, colors, movements, dials and places in the loop must come back.
+    IEnumerator CheckSaveLoad(Material mat)
+    {
+        var a = StrokeFactory.Build("SaveRope", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 3f, 1.5f));
+        var b = StrokeFactory.Build("SavePulse", mat, 60, 0.3f, 0.01f, null, new Vector3(0.5f, 3f, 1.5f));
+        var c = StrokeFactory.Build("SaveStill", mat, 60, 0.3f, 0.01f, null, new Vector3(-0.5f, 3f, 1.5f));
+        c.GetComponentInChildren<MeshRenderer>().material.SetFloat("_Gradient", 1f);
+        var pa = a.AddComponent<GesturePlayback>();
+        pa.Init(Flick(), StrokeMotionMode.Rope, 1.5f);
+        pa.SetFollow(0.15f, 0.7f, 0.5f, 0.4f);
+        pa.SetAmount(0.75f);
+        var pbb = b.AddComponent<GesturePlayback>();
+        pbb.Init(SyntheticGestures.Generate(0, 120, 0.2f), StrokeMotionMode.Pulse, 2f);
+        pbb.FollowClock(pa.PlaybackPhase, pbb.Speed, 0.3f);
+        yield return null;
+
+        var originals = new[] { a, b, c };
+        // World positions of each centerline, taken now because the originals are deleted before loading.
+        var lines = System.Array.ConvertAll(originals, s => s.GetComponent<StrokeInfo>().centerline.ConvertAll(p => s.transform.TransformPoint(p)));
+        Vector3 motionA = pa.MotionAt(StrokeMotionMode.Rope, 1f, 0.37f);
+        float phaseA = pa.PlaybackPhase, phaseB = pbb.PlaybackPhase, speedA = pa.Speed, speedB = pbb.Speed, savedAt = Time.time;
+        string path = System.IO.Path.Combine(Application.temporaryCachePath, "selftest_scene.json");
+        int saved = SceneStore.Save(new System.Collections.Generic.List<GameObject>(originals), null, path);
+        Check(saved == 3 && System.IO.File.Exists(path), "a scene saves to a file (" + saved + " strokes)");
+        foreach (var s in originals) Destroy(s);
+        yield return null;
+
+        var loaded = SceneStore.Load(path, null, mat);
+        Check(loaded.Count == 3, "the scene loads back (" + loaded.Count + " strokes)");
+        if (loaded.Count == 3)
+        {
+            float shape = 0f;
+            for (int i = 0; i < 3; i++)
+            {
+                var line = loaded[i].GetComponent<StrokeInfo>().centerline;
+                for (int j = 0; j < Mathf.Min(line.Count, lines[i].Count); j++)
+                    shape = Mathf.Max(shape, (loaded[i].transform.TransformPoint(line[j]) - lines[i][j]).magnitude);
+            }
+            Check(shape < 0.0005f, "loaded strokes have the same shape and place (" + (shape * 1000f).ToString("0.00") + " mm)");
+            var la = loaded[0].GetComponent<GesturePlayback>();
+            var lb = loaded[1].GetComponent<GesturePlayback>();
+            Check(la != null && lb != null && loaded[2].GetComponent<GesturePlayback>() == null, "moving strokes move again, the still one stays still");
+            if (la != null && lb != null)
+            {
+                Check(la.Mode == StrokeMotionMode.Rope && Mathf.Abs(la.Lag - 0.15f) < 1e-4f && Mathf.Abs(la.Swing - 0.7f) < 1e-4f
+                      && Mathf.Abs(la.Settle - 0.5f) < 1e-4f && Mathf.Abs(la.Stretch - 0.4f) < 1e-4f && Mathf.Abs(la.Amount - 0.75f) < 1e-4f,
+                      "style, Feel dials and amount come back");
+                float motion = (la.MotionAt(StrokeMotionMode.Rope, 1f, 0.37f) - motionA).magnitude;
+                Check(motion < 0.0005f, "the movement comes back the same (" + (motion * 1000f).ToString("0.00") + " mm)");
+                float elapsed = Time.time - savedAt;
+                float errA = Mathf.Abs(la.PlaybackPhase - (phaseA + elapsed * speedA));
+                float errB = Mathf.Abs(lb.PlaybackPhase - (phaseB + elapsed * speedB));
+                Check(errA < 0.02f && errB < 0.02f && lb.Mode == StrokeMotionMode.Pulse,
+                      "each stroke continues from where it was in its loop (off by " + Mathf.Max(errA, errB).ToString("0.000") + ")");
+            }
+            Check(Mathf.Approximately(loaded[2].GetComponentInChildren<MeshRenderer>().material.GetFloat("_Gradient"), 1f), "colors come back");
+        }
+        foreach (var s in loaded) Destroy(s);
+        System.IO.File.Delete(path);
+    }
+
     // The light must travel along the stroke with the movement, and stay off for a steady one.
     void CheckLight(Material mat)
     {
@@ -719,6 +781,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return CheckExport(mat);
         CheckLight(mat);
         CheckFollowThrough(mat);
+        yield return CheckSaveLoad(mat);
         CheckBending(mat);
         yield return CheckGlitches(stroke, circle);
 

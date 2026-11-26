@@ -49,6 +49,8 @@ public static class StrokeFactory
         info.centerline = new System.Collections.Generic.List<Vector3>(builder.Points);
         info.length = builder.Length;
         info.closed = StrokeInfo.IsLoop(info.centerline, info.length);
+        info.widths = new System.Collections.Generic.List<float>(builder.Widths);
+        info.ups = new System.Collections.Generic.List<Vector3>(builder.Ups);
         return root;
     }
 

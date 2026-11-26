@@ -59,6 +59,7 @@ public class GesturePlayback : MonoBehaviour
     public Vector3[] Offsets { get; private set; }       // detrended gesture divided by MaxDeviation (the motion texture)
     public Quaternion[] Rotations { get; private set; }  // Pulse: rotation of the stroke over one loop (stroke space)
     public List<Vector3> RawPositions { get; private set; }
+    public List<Quaternion> RawRotations { get; private set; }   // hand turns for Pulse (null if not recorded)
     public float Speed { get; private set; }
     public float MaxDeviation { get; private set; }      // farthest the hand got from where it started, in meters
     public float RecordedDuration { get; private set; }
@@ -166,6 +167,7 @@ public class GesturePlayback : MonoBehaviour
 
         Mode = mode;
         RawPositions = new List<Vector3>(positions);
+        RawRotations = rotations != null ? new List<Quaternion>(rotations) : null;
         RecordedDuration = duration;
 
         int n = positions.Count;

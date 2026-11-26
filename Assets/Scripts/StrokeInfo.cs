@@ -8,6 +8,8 @@ public class StrokeInfo : MonoBehaviour
     public List<Vector3> centerline = new List<Vector3>();
     public float length;
     public bool closed;
+    public List<float> widths = new List<float>();      // half width per centerline point (for saving)
+    public List<Vector3> ups = new List<Vector3>();     // brush up direction per point (for saving)
 
     public Vector3 Center
     {

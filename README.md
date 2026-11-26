@@ -53,6 +53,7 @@ Hold grip and touch strokes to select several (they turn lighter), then let go a
 
 Left hand menu (look at your left palm): passthrough toggle and delete all.
 Right thumbstick click: travelling light on or off (parts of a stroke brighten while they play a fast part of your movement).
+Left controller X saves the drawing (with all movements). Y twice loads the last save; the current drawing is kept in an autosave first. The drawing is also autosaved when the app is paused or closed.
 Left thumbstick click: photo mode, hides the instruction panel and the brush dot for screenshots and videos.
 
 ---

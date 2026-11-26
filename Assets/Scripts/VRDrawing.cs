@@ -90,6 +90,7 @@ public class VRDrawing : MonoBehaviour
         bool busy = recorder != null && recorder.IsRecording;
 
         UpdateLightSwitch();
+        UpdateSaveLoad(busy);
         UpdateControllerMessage(busy);
 
         if (isMenuOpen != prevMenu)
@@ -369,11 +370,76 @@ public class VRDrawing : MonoBehaviour
         info.centerline = new List<Vector3>(builder.Points);
         info.length = builder.Length;
         info.closed = StrokeInfo.IsLoop(info.centerline, info.length);
+        info.widths = new List<float>(builder.Widths);
+        info.ups = new List<Vector3>(builder.Ups);
         builder.Build(currentMesh, info.closed);
 
         strokeCount++;
         if (recorder != null) recorder.StartRecording(currentStrokeObj);
     }
+
+    // ---------- save and load (left controller: X saves, Y twice loads the latest save) ----------
+
+    bool prevX, prevY;
+    float loadAskedAt = -10f;
+
+    void UpdateSaveLoad(bool busy)
+    {
+        var left = InputDevices.GetDeviceAtXRNode(XRNode.LeftHand);
+        left.TryGetFeatureValue(CommonUsages.primaryButton, out bool x);
+        left.TryGetFeatureValue(CommonUsages.secondaryButton, out bool y);
+        if (!busy && !isDrawing)
+        {
+            if (x && !prevX) SaveScene();
+            if (y && !prevY)
+            {
+                if (Time.unscaledTime - loadAskedAt < 2f) { LoadLatest(); loadAskedAt = -10f; }
+                else
+                {
+                    loadAskedAt = Time.unscaledTime;
+                    Toast(SceneStore.Latest() == null ? "No saved scene yet" : "Press Y again to load your last save");
+                }
+            }
+        }
+        prevX = x;
+        prevY = y;
+    }
+
+    public string SaveScene(string path = null)
+    {
+        strokes.RemoveAll(s => s == null);
+        path = path ?? SceneStore.NewPath();
+        int n = SceneStore.Save(strokes, artworkParent, path);
+        Toast("Saved " + n + (n == 1 ? " stroke" : " strokes"));
+        return path;
+    }
+
+    // Replaces the drawing with a saved one. The current drawing is saved to the autosave file first.
+    public int LoadScene(string path)
+    {
+        if (path == null) { Toast("No saved scene yet"); return 0; }
+        strokes.RemoveAll(s => s == null);
+        if (strokes.Count > 0) SceneStore.Save(strokes, artworkParent, SceneStore.AutosavePath);
+        foreach (var s in strokes) if (s != null) Destroy(s);
+        strokes.Clear();
+        var loaded = SceneStore.Load(path, artworkParent, paintMaterial);
+        strokes.AddRange(loaded);
+        strokeCount = strokes.Count;
+        Toast("Loaded " + loaded.Count + (loaded.Count == 1 ? " stroke" : " strokes"));
+        RefreshGuide();
+        return loaded.Count;
+    }
+
+    public void LoadLatest() { LoadScene(SceneStore.Latest()); }
+
+    // Keeps the drawing if the app is closed or the headset is taken off.
+    void OnApplicationPause(bool paused)
+    {
+        strokes.RemoveAll(s => s == null);
+        if (paused && strokes.Count > 0) SceneStore.Save(strokes, artworkParent, SceneStore.AutosavePath);
+    }
+
+    void OnApplicationQuit() { OnApplicationPause(true); }
 
     public void DeleteAll()
     {

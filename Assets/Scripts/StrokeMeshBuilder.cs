@@ -18,6 +18,8 @@ public class StrokeMeshBuilder
     bool started;
 
     public List<Vector3> Points { get { return points; } }
+    public List<float> Widths { get { return widths; } }
+    public List<Vector3> Ups { get { return ups; } }
     public float Length { get; private set; }
     public int Count { get { return points.Count; } }
 
