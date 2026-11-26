@@ -55,13 +55,11 @@ public class VRDrawing : MonoBehaviour
 
     readonly List<GameObject> strokes = new List<GameObject>();
     int paletteIndex;
-    bool prevB, prevA, prevMenu, prevStickClick, stickXArmed = true;
+    bool prevB, prevMenu, prevStickClick, stickXArmed = true;
 
     [Header("Look")]
     [Tooltip("Soft see-through glow around every stroke, brighter where the travelling light is.")]
     public bool glowShell = true;
-    [Tooltip("A toggles this while drawing: new strokes fade from the brush color to the next palette color.")]
-    public bool twoColors = false;
     float stickTimer;
     float noControllerTimer;
     bool noControllerShown;
@@ -215,15 +213,6 @@ public class VRDrawing : MonoBehaviour
     void HandleIdleControls(bool b, Vector2 stick)
     {
         if (b && !prevB) UndoLast();
-        rightController.TryGetFeatureValue(CommonUsages.primaryButton, out bool a);
-        if (a && !prevA)
-        {
-            twoColors = !twoColors;
-            rightController.SendHapticImpulse(0, 0.2f, 0.04f);
-            Toast(twoColors ? "Two colors: new strokes fade into the next color" : "One color");
-        }
-        prevA = a;
-
         // Left/right: one color step per flick. Re-arms when the stick comes back to the middle.
         if (Mathf.Abs(stick.x) < 0.3f) stickXArmed = true;
         if (stickXArmed && Mathf.Abs(stick.x) > 0.7f && Mathf.Abs(stick.x) > Mathf.Abs(stick.y))
@@ -356,8 +345,6 @@ public class VRDrawing : MonoBehaviour
         mat.SetColor("_BaseColor", brushColor);
         mat.SetFloat("_Lighting", lit ? 1f : 0f);
         mat.SetFloat("_Shell", glowShell ? 1f : 0f);
-        mat.SetFloat("_Gradient", twoColors ? 1f : 0f);
-        if (palette != null && palette.Length > 0) mat.SetColor("_ColorEnd", palette[(paletteIndex + 1) % palette.Length]);
         body.GetComponent<MeshRenderer>().material = mat;
         currentMesh = body.GetComponent<MeshFilter>().mesh;
         currentMesh.MarkDynamic();

@@ -5,7 +5,7 @@ using UnityEngine;
 public class MotionState
 {
     public GameObject stroke;
-    bool animated;
+    bool animated, anchorAtStart;
     StrokeMotionMode mode;
     float duration, speed, phase, takenAt, lag, swing, settle, stretch, amount;
     List<Vector3> path;
@@ -18,6 +18,7 @@ public class MotionState
         if (pb == null || pb.RawPositions == null) return s;
         s.animated = true;
         s.mode = pb.Mode;
+        s.anchorAtStart = pb.AnchorAtStart;
         s.duration = pb.RecordedDuration;
         s.speed = pb.Speed;
         s.phase = pb.PlaybackPhase;
@@ -41,6 +42,7 @@ public class MotionState
         bool export = GesturePlayback.ExportOnInit;
         GesturePlayback.ExportOnInit = false;   // restoring is not a new take
         pb.Init(path, mode, duration, turns, path[0]);
+        pb.SetAnchor(anchorAtStart);
         pb.SetFollow(lag, swing, settle, stretch);
         pb.SetAmount(amount);
         // Carry on where the loop would be by now.

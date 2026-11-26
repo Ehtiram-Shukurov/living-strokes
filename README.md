@@ -21,7 +21,7 @@ Instructions appear on a panel that floats a little to the left of your view, be
 
 1. **Draw** — hold the right trigger and move. Press harder for a thicker line. Strokes are smoothed, round and tapered
 2. **Record your movement** — hold the trigger, move your hand the way the stroke should move, let go. Grip keeps it as a still drawing instead, B deletes it, A gives it the same movement as the last saved stroke (strokes farther away play it a little later). A white dot marks the end Rope keeps still. A thin line shows where your controller has been. The stroke stays still while you record (also when you record again), so you only see your own movement
-3. **Pick a style and save** — flick the thumbstick left or right to switch styles live on your stroke, up or down for faster or slower, trigger to save, grip to record again. On Rope, press A for **Feel**: up/down picks Lag (the free end trails behind), Swing (it swings past and back), Settle (a still pause so it comes to rest) or Stretch (fast parts get longer and thinner), left/right changes it, A when done. All off = plain Rope
+3. **Adjust and save** — the stroke already moves, with follow-through: the free end trails a little and swings past. Flick the thumbstick left or right to move the still end to the other side, up or down for faster or slower, trigger to save, grip to record again. A opens **More** (up/down picks, left/right changes, grip goes back): the style; Lag (the free end trails behind), Swing (it swings past and back), Settle (a still pause so it comes to rest) and Stretch (fast parts get longer and thinner). All four off = plain Rope
 
 Styles:
 - **Rope** (default) — like a rope you shake: one end of the stroke stays still and your movement runs down to the free end, which moves as far as your hand did. On a closed loop the join stays still
@@ -42,16 +42,17 @@ Right controller. The same buttons mean the same thing everywhere.
 | Button | Meaning | While drawing | After a stroke |
 |---|---|---|---|
 | Trigger | Yes, do it | Draw (harder = thicker) | Record (hold), save |
-| Grip | No, back | | Keep still, record again |
-| Thumbstick left / right | Choose | Color | Style |
+| Grip | Back (while drawing: grab strokes) | Pick strokes (hold and touch) | Keep still, record again |
+| Thumbstick left / right | Change | Color | Move the still end |
 | Thumbstick up / down | More / less | Brush size | Speed |
-| B | Undo | Undo last stroke | Delete the new stroke |
+| A | More | | Same as last (record screen), More menu |
+| B | Delete, undo | Undo | Delete the new stroke |
 
-Strokes have a soft glow (Glow Shell on VRDrawing). A while drawing switches two-color strokes on or off: new strokes fade from the brush color to the next palette color.
+Strokes have a soft glow (Glow Shell on VRDrawing).
 
-Hold grip and touch one moving stroke to change it later: style, speed and Feel without recording again, grip to record a new movement. B (while drawing) undoes the last motion change before it undoes strokes.
+Hold grip and touch one moving stroke to change it later without recording again; grip there records a new movement. B (while drawing) undoes the last motion change before it undoes strokes.
 
-Hold grip and touch strokes to select several (they turn lighter), then let go and perform one movement: all of them get it, starting with the ones nearest where your hand began, so it travels through them like a wave. On the group's style screen, B opens Paint: sweep through the strokes with the trigger held to set the order they move in, or switch to Amount (stick left/right) and touch strokes to make them follow more or less.
+Hold grip and touch strokes to select several (they turn lighter), then let go and perform one movement: all of them get it, starting with the ones nearest where your hand began, so it travels through them like a wave. For a group, More also has Paint: sweep through the strokes with the trigger held to set the order they move in, or switch to Amount (stick left/right) and touch strokes to make them follow more or less.
 
 Left hand menu (look at your left palm): passthrough toggle and delete all.
 Right thumbstick click: travelling light on or off (parts of a stroke brighten while they play a fast part of your movement).

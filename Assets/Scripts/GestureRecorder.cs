@@ -7,9 +7,10 @@ using TMPro;
 // Runs the steps after a stroke is drawn:
 //   1. Record        hold the trigger and move your hand, let go to stop. Grip = leave it still, B = delete it,
 //                    A = give it the same movement as the last saved stroke
-//   2. Style         thumbstick left/right = style, thumbstick up/down = faster/slower, Trigger = save, Grip = record again,
-//                    A (Rope only) = Feel: thumbstick up/down picks Lag, Swing, Settle or Stretch, left/right changes it, A = done
-// The same buttons mean the same thing everywhere: Trigger = yes, Grip = no or back, thumbstick = choose or adjust, B = undo.
+//   2. Style         thumbstick left/right = move the still end to the other side (Rope), up/down = faster/slower,
+//                    Trigger = save, Grip = record again, A = More: style, the Feel dials and, for a group, Paint
+// The same buttons mean the same thing everywhere: Trigger = yes, Grip = no or back, thumbstick = choose or adjust,
+// A = more, B = delete or undo.
 public class GestureRecorder : MonoBehaviour
 {
     [Tooltip("Longest recording in seconds. You stop earlier by letting go of the trigger.")]
@@ -56,15 +57,15 @@ public class GestureRecorder : MonoBehaviour
     [Range(0f, 0.5f)] public float loopVariation = 0.15f;
     [Tooltip("Auto = back and forth for a sweep (hand ended far from where it started), loop otherwise.")]
     public LoopShape loopShape = LoopShape.Auto;
-    [Header("Follow-through for Rope (0 = off)")]
+    [Header("Follow-through for Rope (0 = off). On by default; change it per stroke under More.")]
     [Tooltip("Extra seconds the free end trails behind your movement.")]
-    [Range(0f, 0.5f)] public float followLag = 0f;
+    [Range(0f, 0.5f)] public float feelLag = 0.1f;
     [Tooltip("How far the free end swings past and back. 0 = none, 1 = very springy (goes past your hand).")]
-    [Range(0f, 1f)] public float followSwing = 0f;
+    [Range(0f, 1f)] public float feelSwing = 0.6f;
     [Tooltip("Seconds of stillness added after your movement, so the stroke comes to rest before it repeats.")]
-    [Range(0f, 2f)] public float followSettle = 0f;
+    [Range(0f, 2f)] public float feelSettle = 0f;
     [Tooltip("Fast parts of the stroke get longer and thinner, then come back. Open strokes only.")]
-    [Range(0f, 1f)] public float followStretch = 0f;
+    [Range(0f, 1f)] public float feelStretch = 0f;
 
     [Header("Travelling light and reuse")]
     [Tooltip("Parts of a stroke brighten while they play a fast part of your movement. Right thumbstick click switches it.")]
@@ -133,10 +134,10 @@ public class GestureRecorder : MonoBehaviour
         GesturePlayback.ScaleGain = scaleGain;
         GesturePlayback.UseRecordedTime = faithfulReplay;
         GesturePlayback.Variation = loopVariation;
-        GesturePlayback.FollowLag = followLag;
-        GesturePlayback.FollowSwing = followSwing;
-        GesturePlayback.FollowSettle = followSettle;
-        GesturePlayback.FollowStretch = followStretch;
+        GesturePlayback.FollowLag = feelLag;
+        GesturePlayback.FollowSwing = feelSwing;
+        GesturePlayback.FollowSettle = feelSettle;
+        GesturePlayback.FollowStretch = feelStretch;
         GesturePlayback.LoopMode = loopShape;
         GesturePlayback.ExportOnInit = exportTakes;
         GesturePlayback.ExportLabel = exportLabel;
@@ -368,7 +369,9 @@ public class GestureRecorder : MonoBehaviour
             stillDot.transform.localScale = Vector3.one * 0.022f;
         }
         // On a closed shape the still point is the join, which is the start of the stroke.
-        int i = (ropeAnchorAtStart || info.closed) ? 0 : info.centerline.Count - 1;
+        var playback = currentStroke.GetComponent<GesturePlayback>();
+        bool atStart = playback != null ? playback.AnchorAtStart : ropeAnchorAtStart;
+        int i = (atStart || info.closed) ? 0 : info.centerline.Count - 1;
         stillDot.transform.position = currentStroke.transform.TransformPoint(info.centerline[i]);
         stillDot.SetActive(true);
     }
@@ -460,7 +463,7 @@ public class GestureRecorder : MonoBehaviour
         return group;
     }
 
-    // Style screen for one stroke or a group: style, speed, Feel, record again, save.
+    // Style screen for one stroke or a group: flip the still end, speed, record again, save, and More.
     IEnumerator StyleLoop(List<GameObject> strokes, List<GesturePlayback> group)
     {
         string step = groupMode ? "GROUP OF " + group.Count : "STEP 2 OF 2";
@@ -470,26 +473,23 @@ public class GestureRecorder : MonoBehaviour
             ShowStillDot(!groupMode && motionMode == StrokeMotionMode.Rope);
             bool rope = motionMode == StrokeMotionMode.Rope;
             string body = GesturePlayback.ModeDescription(motionMode) + "\nOne loop: " + (1f / Mathf.Max(first.Speed, 0.001f)).ToString("0.0") + " s";
-            var hints = new List<GuideHint> { GuideHint.StickLR("Style"), GuideHint.StickUD("Speed") };
-            if (rope) hints.Add(GuideHint.A("Feel"));
-            if (groupMode) hints.Add(GuideHint.B("Paint"));
+            bool canFlip = rope && group.Exists(p => p != null && !p.IsClosed);   // a ring has no ends to swap
+            var hints = new List<GuideHint>();
+            if (canFlip) hints.Add(GuideHint.StickLR(groupMode ? "Flip still ends" : "Move the dot"));
+            hints.Add(GuideHint.StickUD("Speed"));
+            hints.Add(GuideHint.A("More"));
             hints.Add(GuideHint.Trigger("Save"));
             hints.Add(GuideHint.Grip("Record again"));
             Say(step, "Style: " + GesturePlayback.ModeTitle(motionMode), body, hints.ToArray());
-            yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.Left | Btn.Right | Btn.Up | Btn.Down | (rope ? Btn.A : Btn.None) | (groupMode ? Btn.B : Btn.None));
+            yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.A | Btn.Up | Btn.Down | (canFlip ? Btn.Left | Btn.Right : Btn.None));
             if (Aborted) break;
-            if (pressed == Btn.B)
+            if (pressed == Btn.A)
             {
-                yield return PaintGroup(group);
-            }
-            else if (pressed == Btn.A)
-            {
-                yield return TuneFeel(group);
+                yield return MoreMenu(group);
             }
             else if (pressed == Btn.Left || pressed == Btn.Right)
             {
-                motionMode = pressed == Btn.Right ? GesturePlayback.NextMode(motionMode) : GesturePlayback.PreviousMode(motionMode);
-                foreach (var pb in group) if (pb != null) pb.SetMode(motionMode);
+                foreach (var pb in group) if (pb != null) pb.SetAnchor(!pb.AnchorAtStart);
             }
             else if (pressed == Btn.Up || pressed == Btn.Down)
             {
@@ -548,10 +548,10 @@ public class GestureRecorder : MonoBehaviour
         {
             if (timing)
                 Say(step, "Paint: timing", "Hold the trigger and sweep through the strokes in the order they should move.",
-                    GuideHint.Trigger("Sweep"), GuideHint.StickLR("Timing / amount"), GuideHint.A("Done"));
+                    GuideHint.Trigger("Sweep"), GuideHint.StickLR("Timing / amount"), GuideHint.Grip("Back"));
             else
                 Say(step, "Paint: amount", "Hold the trigger and touch strokes. Amount: " + level.ToString("0.00"),
-                    GuideHint.Trigger("Touch"), GuideHint.StickLR("Timing / amount"), GuideHint.StickUD("Amount"), GuideHint.A("Done"));
+                    GuideHint.Trigger("Touch"), GuideHint.StickLR("Timing / amount"), GuideHint.StickUD("Amount"), GuideHint.Grip("Back"));
             yield return WaitFor(Btn.Trigger | Btn.Left | Btn.Right | Btn.Up | Btn.Down | Btn.A | Btn.Grip);
             if (Aborted || pressed == Btn.A || pressed == Btn.Grip) yield break;
             if (pressed == Btn.Left || pressed == Btn.Right) { timing = !timing; continue; }
@@ -599,21 +599,24 @@ public class GestureRecorder : MonoBehaviour
         bool changed = false;
 
         var single = strokes.Count == 1 ? strokes[0].GetComponent<GesturePlayback>() : null;
+        float keptLag = feelLag, keptSwing = feelSwing, keptSettle = feelSettle, keptStretch = feelStretch;
         if (single != null && single.RawPositions != null)
         {
             // One stroke that already moves: change it where it is. Grip records a new movement.
             groupMode = false;
             motionMode = single.Mode;
-            followLag = single.Lag;
-            followSwing = single.Swing;
-            followSettle = single.Settle;
-            followStretch = single.Stretch;
+            feelLag = single.Lag;
+            feelSwing = single.Swing;
+            feelSettle = single.Settle;
+            feelStretch = single.Stretch;
             takeRotations = single.RawRotations;
             recordedPositions = new List<Vector3>(single.RawPositions);
             recordedRotations = single.RawRotations;
             recordedSeconds = single.RecordedDuration;
             changed = true;
             yield return StyleLoop(strokes, new List<GesturePlayback> { single });
+            // Those were this stroke's own dials. New strokes keep the ones from before.
+            feelLag = keptLag; feelSwing = keptSwing; feelSettle = keptSettle; feelStretch = keptStretch;
         }
         else
         {
@@ -636,19 +639,17 @@ public class GestureRecorder : MonoBehaviour
         Finish();
     }
 
-    // Feel screen for Rope: three dials that change how the stroke follows your movement, shown live.
-    // The values stay for the next strokes until you change them again.
+    // More menu (A on the style screen): the style, the Feel dials (Rope) that change how the stroke follows your
+    // movement, and Paint (group). Changes show live. Dial values stay for the next strokes until you change them again.
     static readonly string[] DialNames = { "Lag", "Swing", "Settle", "Stretch" };
     static readonly float[] DialStep = { 0.05f, 0.1f, 0.25f, 0.1f };
     static readonly float[] DialMax = { 0.4f, 1f, 1.5f, 1f };
-    int dial;
-
-    float DialValue(int i) { return i == 0 ? followLag : (i == 1 ? followSwing : (i == 2 ? followSettle : followStretch)); }
+    float DialValue(int i) { return i == 0 ? feelLag : (i == 1 ? feelSwing : (i == 2 ? feelSettle : feelStretch)); }
 
     void SetDial(int i, float value)
     {
         value = Mathf.Clamp(Mathf.Round(value / DialStep[i]) * DialStep[i], 0f, DialMax[i]);
-        if (i == 0) followLag = value; else if (i == 1) followSwing = value; else if (i == 2) followSettle = value; else followStretch = value;
+        if (i == 0) feelLag = value; else if (i == 1) feelSwing = value; else if (i == 2) feelSettle = value; else feelStretch = value;
     }
 
     static string DialText(int i, float v)
@@ -657,25 +658,53 @@ public class GestureRecorder : MonoBehaviour
         return v <= 0f ? "off" : v.ToString("0.00") + " s";
     }
 
-    IEnumerator TuneFeel(List<GesturePlayback> group)
+    const int MenuLines = 4;   // what fits on the panel; the list scrolls
+
+    IEnumerator MoreMenu(List<GesturePlayback> group)
     {
+        int row = 0;
         while (!Aborted)
         {
+            var rows = new List<string> { "Style" };
+            if (motionMode == StrokeMotionMode.Rope) rows.AddRange(DialNames);
+            if (groupMode) rows.Add("Paint");
+            row = Mathf.Clamp(row, 0, rows.Count - 1);
+            ShowStillDot(!groupMode && motionMode == StrokeMotionMode.Rope);
+
+            int top = Mathf.Clamp(row - 2, 0, Mathf.Max(0, rows.Count - MenuLines));
             string body = "";
-            for (int i = 0; i < DialNames.Length; i++)
-                body += (i == dial ? "> " : "   ") + DialNames[i] + ": " + DialText(i, DialValue(i)) + (i < DialNames.Length - 1 ? "\n" : "");
-            Say(groupMode ? "GROUP OF " + group.Count : "STEP 2 OF 2", "Feel: " + DialNames[dial], body,
-                GuideHint.StickUD("Pick"), GuideHint.StickLR("Less / more"), GuideHint.A("Done"));
-            yield return WaitFor(Btn.A | Btn.Trigger | Btn.Up | Btn.Down | Btn.Left | Btn.Right);
+            for (int i = top; i < rows.Count && i < top + MenuLines; i++)
+            {
+                int d = System.Array.IndexOf(DialNames, rows[i]);
+                string line = d >= 0 ? rows[i] + ": " + DialText(d, DialValue(d))
+                            : rows[i] == "Style" ? "Style: " + GesturePlayback.ModeTitle(motionMode) : "Paint";
+                body += (i > top ? "\n" : "") + (i == row ? "> " : "   ") + line;
+            }
+            bool paint = rows[row] == "Paint";
+            Say(groupMode ? "GROUP OF " + group.Count : "STEP 2 OF 2", "More: " + rows[row], body,
+                GuideHint.StickUD("Pick"), paint ? GuideHint.Trigger("Paint") : GuideHint.StickLR("Change"), GuideHint.Grip("Back"));
+            yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.A | Btn.Up | Btn.Down | (paint ? Btn.None : Btn.Left | Btn.Right));
             if (Aborted) yield break;
-            if (pressed == Btn.A || pressed == Btn.Trigger) yield break;
             if (pressed == Btn.Up || pressed == Btn.Down)
             {
-                dial = (dial + (pressed == Btn.Down ? 1 : DialNames.Length - 1)) % DialNames.Length;
-                continue;
+                row = (row + (pressed == Btn.Down ? 1 : rows.Count - 1)) % rows.Count;
             }
-            SetDial(dial, DialValue(dial) + (pressed == Btn.Right ? 1f : -1f) * DialStep[dial]);
-            foreach (var pb in group) if (pb != null) pb.SetFollow(followLag, followSwing, followSettle, followStretch);
+            else if (pressed == Btn.Left || pressed == Btn.Right)
+            {
+                int d = System.Array.IndexOf(DialNames, rows[row]);
+                if (d >= 0)
+                {
+                    SetDial(d, DialValue(d) + (pressed == Btn.Right ? 1f : -1f) * DialStep[d]);
+                    foreach (var pb in group) if (pb != null) pb.SetFollow(feelLag, feelSwing, feelSettle, feelStretch);
+                }
+                else
+                {
+                    motionMode = pressed == Btn.Right ? GesturePlayback.NextMode(motionMode) : GesturePlayback.PreviousMode(motionMode);
+                    foreach (var pb in group) if (pb != null) pb.SetMode(motionMode);
+                }
+            }
+            else if (paint && pressed == Btn.Trigger) yield return PaintGroup(group);
+            else yield break;
         }
     }
 

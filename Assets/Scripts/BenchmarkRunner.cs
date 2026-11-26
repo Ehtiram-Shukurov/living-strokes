@@ -141,6 +141,7 @@ public class BenchmarkRunner : MonoBehaviour
         // Same settings every run, whatever was used in the app before.
         GesturePlayback.Lighting = true;
         GesturePlayback.Variation = 0f;
+        GesturePlayback.FollowLag = GesturePlayback.FollowSwing = GesturePlayback.FollowSettle = GesturePlayback.FollowStretch = 0f;   // plain Rope
         GesturePlayback.ExportOnInit = false;
         float lightBefore = Shader.GetGlobalFloat("_LivingLight");
 

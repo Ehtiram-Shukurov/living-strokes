@@ -45,10 +45,10 @@ public static class GestureExporter
             }
             File.WriteAllText(baseName + "_gesture.csv", g.ToString());
 
-            float loopSeconds = 1f / Mathf.Max(pb.Speed, 0.0001f);
+            float loopSeconds = 1f / Mathf.Max(pb.GestureSpeed, 0.0001f);
 
             // The free end of a Rope stroke, and when it plays what the hand did at time t: t plus the travel delay.
-            float freeU = pb.IsClosed ? 0.5f : (GesturePlayback.RopeAnchorAtStart ? 1f : 0f);
+            float freeU = pb.IsClosed ? 0.5f : (pb.AnchorAtStart ? 1f : 0f);
             pb.Parameters(StrokeMotionMode.Rope, out float density, out float power, out int envelope, out float amplitude, out bool rigid);
             GesturePlaybackCPU.Timing(freeU, density, power, envelope, pb.GrabU, pb.PinFar, out float delay, out float strength);
             if (RawPositions != null && RawTimes != null && RawPositions.Count == RawTimes.Count && RawPositions.Count > 1)
@@ -59,7 +59,9 @@ public static class GestureExporter
                 {
                     Vector3 p = RawPositions[i];
                     raw.AppendFormat(ci, "{0:R},{1:R},{2:R},{3:R}\n", RawTimes[i], p.x, p.y, p.z);
-                    Vector3 d = pb.MotionAt(StrokeMotionMode.Rope, freeU, RawTimes[i] / loopSeconds + delay);
+                    // The plain Rope formula, without follow-through: this file measures how well the recording is kept.
+                    Vector3 d = GesturePlaybackCPU.Displacement(pb.Offsets, freeU, RawTimes[i] / loopSeconds + delay,
+                                                                density, power, envelope, amplitude, pb.PingPong, pb.GrabU, pb.PinFar);
                     d = pb.transform.TransformVector(d);   // back to world directions, like the hand positions
                     tip.AppendFormat(ci, "{0:R},{1:R},{2:R},{3:R}\n", RawTimes[i], d.x, d.y, d.z);
                 }

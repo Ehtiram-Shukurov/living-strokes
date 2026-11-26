@@ -51,6 +51,16 @@ public class GestureRecorderSelfTest : MonoBehaviour
         Check(Title.Contains(contains), "screen shows '" + contains + "' (is '" + Title + "')");
     }
 
+    // Style screen -> More -> next or previous style -> back to the style screen.
+    IEnumerator ChangeStyle(int direction)
+    {
+        yield return Press(A);
+        yield return WaitTitle("More: Style");
+        yield return Press(direction);
+        yield return Press(Grip);
+        yield return WaitTitle("Style:");
+    }
+
     bool sweep;   // true = the fake hand moves in a straight line instead of circles
     float sweepStart, handTime;
 
@@ -185,13 +195,25 @@ public class GestureRecorderSelfTest : MonoBehaviour
             float behind = group[0].PlaybackPhase - group[2].PlaybackPhase;
             Check(Mathf.Abs(behind - (d2 - d0) * recorder.sameMovementLag) < 0.01f, "farther strokes in the group play it later (" + behind.ToString("0.00") + " of a loop)");
         }
-        yield return Press(Right);
-        yield return WaitTitle("Style:");
-        Check(group.TrueForAll(p => p != null && p.Mode == group[0].Mode), "changing style changes the whole group");
+        if (group.TrueForAll(p => p != null))
+        {
+            yield return Press(Right);                     // flip the still ends
+            yield return new WaitForSeconds(0.2f);
+            Check(group.TrueForAll(p => !p.AnchorAtStart), "the thumbstick flips the still ends of the whole group");
+            yield return Press(Right);
+            yield return new WaitForSeconds(0.2f);
+        }
+        yield return ChangeStyle(Right);
+        Check(group.TrueForAll(p => p != null && p.Mode == group[0].Mode && p.Mode == StrokeMotionMode.Pulse), "changing style changes the whole group");
 
         // Paint timing: touch the right stroke, then the left one half a second later.
         System.Func<int, Vector3> on = i => strokes[i].transform.TransformPoint(strokes[i].GetComponent<StrokeInfo>().centerline[10]);
-        yield return Press(B);
+        yield return Press(A);                             // More
+        yield return WaitTitle("More: Style");
+        yield return Press(Up);                            // last row
+        yield return WaitTitle("More: Paint");
+        CheckShortText("More menu with Paint");
+        yield return Press(Trigger);
         yield return WaitTitle("Paint: timing");
         CheckShortText("Paint screen");
         yield return new WaitForSeconds(0.4f);
@@ -224,13 +246,14 @@ public class GestureRecorderSelfTest : MonoBehaviour
         handPinned = false;
         if (group[1] != null) Check(Mathf.Abs(group[1].Amount - 0.75f) < 0.001f && Mathf.Abs(group[0].Amount - 1f) < 0.001f,
                                     "painting amount changes only the touched stroke (" + group[1].Amount.ToString("0.00") + ")");
-        yield return Press(A);
+        yield return Press(Grip);                          // back to More
+        yield return WaitTitle("More: Paint");
+        yield return Press(Grip);                          // back to the style screen
         yield return WaitTitle("Style:");
         yield return Press(Trigger);
         yield return new WaitForSeconds(1.2f);
         Check(!recorder.IsRecording && drawing.SelectedCount == 0, "saving ends the group and clears the selection");
         Check(Mathf.Approximately(strokes[0].GetComponentInChildren<MeshRenderer>().material.GetFloat("_Highlight"), 0f), "the strokes are no longer shown as selected");
-        yield return Press(Left);                          // leave the style where the rest of the test expects it
         foreach (var s in strokes) Destroy(s);
     }
 
@@ -248,8 +271,16 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return WaitTitle("Style: Rope");              // straight to the style screen, nothing re-recorded
         Check(stroke.GetComponent<GesturePlayback>() == pb && (pb.MotionAt(StrokeMotionMode.Rope, 1f, 0.4f) - tipBefore).magnitude < 1e-4f,
               "selecting one moving stroke reopens it with the same movement");
-        yield return Press(Right);
-        yield return WaitTitle("Style: Pulse");
+        yield return Press(Left);                          // flip the still end
+        yield return new WaitForSeconds(0.2f);
+        Check(!pb.AnchorAtStart && pb.MotionAt(StrokeMotionMode.Rope, 1f, 0.4f).magnitude < 0.002f
+              && pb.MotionAt(StrokeMotionMode.Rope, 0f, 0.4f).magnitude > 0.01f,
+              "one flick of the thumbstick moves the still end to the other side");
+        var dot = GameObject.Find("StillEndDot");
+        var line = stroke.GetComponent<StrokeInfo>().centerline;
+        Check(dot != null && Vector3.Distance(dot.transform.position, stroke.transform.TransformPoint(line[line.Count - 1])) < 0.001f,
+              "the dot moves with it");
+        yield return ChangeStyle(Right);
         yield return Press(Trigger);
         yield return new WaitForSeconds(1.2f);
         Check(!recorder.IsRecording && pb.Mode == StrokeMotionMode.Pulse, "the edit is saved");
@@ -257,7 +288,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         drawing.UndoLast();
         yield return null;
         var after = stroke.GetComponent<GesturePlayback>();
-        Check(after != null && after.Mode == StrokeMotionMode.Rope && stroke != null, "B undoes the motion change, not the stroke");
+        Check(after != null && after.Mode == StrokeMotionMode.Rope && after.AnchorAtStart && stroke != null, "B undoes the motion change, not the stroke");
 
         // A group of still strokes: undo makes them still again.
         var a = StrokeFactory.Build("SelfTestUndoA", mat, 40, 0.2f, 0.01f, null, new Vector3(0.5f, 2.8f, 1.5f));
@@ -277,7 +308,6 @@ public class GestureRecorderSelfTest : MonoBehaviour
         Check(a != null && b != null && a.GetComponent<GesturePlayback>() == null && b.GetComponent<GesturePlayback>() == null
               && Mathf.Approximately(a.GetComponentInChildren<MeshRenderer>().material.GetFloat("_Amplitude"), 0f),
               "undo makes a newly animated group still again");
-        yield return Press(Left);                           // put the chosen style back to where the rest of the test expects it
         Destroy(stroke);
         Destroy(a);
         Destroy(b);
@@ -449,6 +479,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         c.GetComponentInChildren<MeshRenderer>().material.SetFloat("_Gradient", 1f);
         var pa = a.AddComponent<GesturePlayback>();
         pa.Init(Flick(), StrokeMotionMode.Rope, 1.5f);
+        pa.SetAnchor(false);
         pa.SetFollow(0.15f, 0.7f, 0.5f, 0.4f);
         pa.SetAmount(0.75f);
         var pbb = b.AddComponent<GesturePlayback>();
@@ -459,7 +490,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         var originals = new[] { a, b, c };
         // World positions of each centerline, taken now because the originals are deleted before loading.
         var lines = System.Array.ConvertAll(originals, s => s.GetComponent<StrokeInfo>().centerline.ConvertAll(p => s.transform.TransformPoint(p)));
-        Vector3 motionA = pa.MotionAt(StrokeMotionMode.Rope, 1f, 0.37f);
+        Vector3 motionA = pa.MotionAt(StrokeMotionMode.Rope, 0f, 0.37f);   // the start is the free end here
         float phaseA = pa.PlaybackPhase, phaseB = pbb.PlaybackPhase, speedA = pa.Speed, speedB = pbb.Speed, savedAt = Time.time;
         string path = System.IO.Path.Combine(Application.temporaryCachePath, "selftest_scene.json");
         int saved = SceneStore.Save(new System.Collections.Generic.List<GameObject>(originals), null, path);
@@ -487,7 +518,8 @@ public class GestureRecorderSelfTest : MonoBehaviour
                 Check(la.Mode == StrokeMotionMode.Rope && Mathf.Abs(la.Lag - 0.15f) < 1e-4f && Mathf.Abs(la.Swing - 0.7f) < 1e-4f
                       && Mathf.Abs(la.Settle - 0.5f) < 1e-4f && Mathf.Abs(la.Stretch - 0.4f) < 1e-4f && Mathf.Abs(la.Amount - 0.75f) < 1e-4f,
                       "style, Feel dials and amount come back");
-                float motion = (la.MotionAt(StrokeMotionMode.Rope, 1f, 0.37f) - motionA).magnitude;
+                Check(!la.AnchorAtStart, "the flipped still end comes back");
+                float motion = (la.MotionAt(StrokeMotionMode.Rope, 0f, 0.37f) - motionA).magnitude;
                 Check(motion < 0.0005f, "the movement comes back the same (" + (motion * 1000f).ToString("0.00") + " mm)");
                 float elapsed = Time.time - savedAt;
                 float errA = Mathf.Abs(la.PlaybackPhase - (phaseA + elapsed * speedA));
@@ -665,6 +697,21 @@ public class GestureRecorderSelfTest : MonoBehaviour
 
         var mat = StrokeFactory.ResolveMaterial(material);
 
+        // A new stroke follows through without touching anything. The rest of the test uses plain Rope.
+        float lag0 = recorder.feelLag, swing0 = recorder.feelSwing, settle0 = recorder.feelSettle, stretch0 = recorder.feelStretch;
+        var fresh = StrokeFactory.Build("SelfTestDefault", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 2f, 1.5f));
+        recorder.StartRecording(fresh);
+        yield return HoldTrigger(0.8f);
+        yield return WaitTitle("Style: Rope");
+        var fp = fresh.GetComponent<GesturePlayback>();
+        Check(swing0 > 0f && fp != null && fp.HasFollow && Mathf.Approximately(Mat(fresh, "_FollowMode"), 1f),
+              "follow-through is on for a new stroke (lag " + lag0.ToString("0.00") + ", swing " + swing0.ToString("0.0") + ")");
+        yield return Press(Trigger);
+        yield return new WaitForSeconds(1.2f);
+        Destroy(fresh);
+        recorder.feelLag = recorder.feelSwing = recorder.feelSettle = recorder.feelStretch = 0f;
+        GesturePlayback.FollowLag = GesturePlayback.FollowSwing = GesturePlayback.FollowSettle = GesturePlayback.FollowStretch = 0f;
+
         // ---- Stroke 1: animate, try every style, change speed, record again, save ----
         var stroke = StrokeFactory.Build("SelfTestStroke", mat, 80, 0.4f, 0.01f, null, new Vector3(0f, 1.4f, 1.5f));
         recorder.StartRecording(stroke);
@@ -712,25 +759,27 @@ public class GestureRecorderSelfTest : MonoBehaviour
             Check(atAnchor < 0.002f, "the anchored end stays still (" + atAnchor.ToString("0.000") + " m)");
         }
 
-        // Feel screen: dials change the stroke live and stay for the next strokes.
+        // More menu: dials change the stroke live and stay for the next strokes.
         yield return Press(A);
-        yield return WaitTitle("Feel: Lag");
+        yield return WaitTitle("More: Style");
+        yield return Press(Down);
+        yield return WaitTitle("More: Lag");
         yield return Press(Right);                         // Lag 0.05
         yield return Press(Down);                          // pick Swing
-        yield return WaitTitle("Feel: Swing");
+        yield return WaitTitle("More: Swing");
         yield return Press(Right);
         yield return Press(Right);                         // Swing 0.2
         if (pb != null)
             Check(pb.HasFollow && Mathf.Abs(pb.Lag - 0.05f) < 0.001f && Mathf.Abs(pb.Swing - 0.2f) < 0.001f,
                   "the Feel dials change the stroke live (lag " + pb.Lag.ToString("0.00") + ", swing " + pb.Swing.ToString("0.0") + ")");
-        CheckShortText("Feel screen");
-        yield return Press(A);                             // done
+        CheckShortText("More menu");
+        yield return Press(Grip);                          // back
         yield return WaitTitle("Style: Rope");
-        Check(Mathf.Abs(recorder.followLag - 0.05f) < 0.001f && Mathf.Abs(recorder.followSwing - 0.2f) < 0.001f, "the dials are kept for the next strokes");
-        recorder.followLag = recorder.followSwing = recorder.followSettle = 0f;   // the rest of the test uses plain Rope
+        Check(Mathf.Abs(recorder.feelLag - 0.05f) < 0.001f && Mathf.Abs(recorder.feelSwing - 0.2f) < 0.001f, "the dials are kept for the next strokes");
+        recorder.feelLag = recorder.feelSwing = recorder.feelSettle = 0f;   // the rest of the test uses plain Rope
         if (pb != null) pb.SetFollow(0f, 0f, 0f);
 
-        yield return Press(Right);                         // Rope -> Pulse
+        yield return ChangeStyle(Right);                   // Rope -> Pulse
         yield return WaitTitle("Style: Pulse");
         Check(GameObject.Find("StillEndDot") == null, "no still-end dot for Pulse");
         CheckShortText("Pulse screen");
@@ -745,11 +794,11 @@ public class GestureRecorderSelfTest : MonoBehaviour
             Check(movedCenter.magnitude < 0.2f, "Pulse keeps the stroke in place (middle moved " + movedCenter.magnitude.ToString("0.000") + " m)");
         }
 
-        yield return Press(Right);                         // Pulse -> Wave
+        yield return ChangeStyle(Right);                   // Pulse -> Wave
         yield return WaitTitle("Style: Wave");
         if (pb != null) Check(Mat(stroke, "_WaveDensity") > 0.29f && Mathf.Approximately(Mat(stroke, "_RigidMode"), 0f), "Wave ripples along the stroke");
 
-        yield return Press(Left);                          // Wave -> Pulse (stick left goes back)
+        yield return ChangeStyle(Left);                    // Wave -> Pulse (stick left goes back)
         yield return WaitTitle("Style: Pulse");
 
         float before = pb != null ? pb.Speed : 0f;
@@ -825,7 +874,16 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return Press(Trigger);
         yield return new WaitForSeconds(1.2f);
 
+        // The style chosen last stays for new strokes; go back to Rope for the group and edit checks.
         yield return CheckSameAsLast(mat);
+        var back = StrokeFactory.Build("SelfTestBackToRope", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 2.2f, 1.5f));
+        recorder.StartRecording(back);
+        yield return HoldTrigger(0.8f);
+        yield return WaitTitle("Style:");
+        for (int i = 0; i < 3 && !Title.Contains("Rope"); i++) yield return ChangeStyle(Left);
+        yield return Press(Trigger);
+        yield return new WaitForSeconds(1.2f);
+        Destroy(back);
         yield return CheckGroup(mat);
         yield return CheckEditAndUndo(mat);
         yield return CheckExport(mat);
@@ -836,6 +894,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return CheckGlitches(stroke, circle);
 
         recorder.recordDuration = oldMax;
+        recorder.feelLag = lag0; recorder.feelSwing = swing0; recorder.feelSettle = settle0; recorder.feelStretch = stretch0;
         GestureRecorder.DebugInput = false;
         finished = true;
         Debug.Log("[SelfTest] " + (failures == 0 ? "PASS" : "FAIL (" + failures + " checks)"));

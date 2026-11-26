@@ -71,6 +71,9 @@ public class GesturePlayback : MonoBehaviour
     public float GrabU { get; private set; } = 1f;       // where along the stroke it was held (0 start, 1 end)
     public bool Paused { get; private set; }             // true while the stroke is being recorded again
     public bool PinFar { get; private set; } = true;     // Rope: far end stays still (copied from RopePinFarEnd at Init)
+    // Rope: which end of this stroke stays still. Starts as RopeAnchorAtStart and is kept when the stroke is recorded again.
+    public bool AnchorAtStart { get; private set; }
+    bool anchorChosen;
 
     Vector3[] centerline;
     float[] centerlineU;
@@ -142,7 +145,7 @@ public class GesturePlayback : MonoBehaviour
     // 0 = ends at half strength, 1 = ends still, 2 = no envelope, 3/4 = rope anchored at start/end, 5 = rope on a loop.
     public int EnvelopeFor(StrokeMotionMode mode)
     {
-        if (mode == StrokeMotionMode.Rope) return IsClosed ? 5 : (RopeAnchorAtStart ? 3 : 4);
+        if (mode == StrokeMotionMode.Rope) return IsClosed ? 5 : (AnchorAtStart ? 3 : 4);
         if (FaithfulScale && mode == StrokeMotionMode.Pulse) return 2;
         if (mode == StrokeMotionMode.Wave && IsClosed && !AnchoredEnds) return 2;   // a ring has no ends to damp
         return AnchoredEnds ? 1 : 0;
@@ -166,6 +169,7 @@ public class GesturePlayback : MonoBehaviour
         if (positions == null || positions.Count < 2) return;
 
         Mode = mode;
+        if (!anchorChosen) { AnchorAtStart = RopeAnchorAtStart; anchorChosen = true; }
         RawPositions = new List<Vector3>(positions);
         RawRotations = rotations != null ? new List<Quaternion>(rotations) : null;
         RecordedDuration = duration;
@@ -307,6 +311,14 @@ public class GesturePlayback : MonoBehaviour
             r.material.SetTexture("_FollowTex", followTex);
         SetMotionBounds();
         SetMode(Mode);
+    }
+
+    // Puts the still end of a Rope stroke where drawing started, or at the other end. No effect on closed shapes.
+    public void SetAnchor(bool atStart)
+    {
+        AnchorAtStart = atStart;
+        anchorChosen = true;
+        if (Offsets != null) SetFollow(Lag, Swing, Settle, Stretch);   // re-bakes for the new end and updates the materials
     }
 
     // Changes how strongly this stroke follows its movement, keeping its dials. 0.25 = stiff, 2 = loose.

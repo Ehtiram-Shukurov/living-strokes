@@ -31,6 +31,7 @@ public static class SceneStore
         public int mode;
         public float duration, speed, phase;
         public float lag, swing, settle, stretch, amount = 1f;
+        public bool stillAtEnd;   // Rope: the still end is the far end, not where drawing started
         public List<Vector3> path = new List<Vector3>();
         public List<Quaternion> turns = new List<Quaternion>();
     }
@@ -87,6 +88,7 @@ public static class SceneStore
                 d.mode = (int)pb.Mode;
                 d.duration = pb.RecordedDuration;
                 d.speed = pb.Speed;
+                d.stillAtEnd = !pb.AnchorAtStart;
                 d.phase = pb.PlaybackPhase;
                 d.lag = pb.Lag; d.swing = pb.Swing; d.settle = pb.Settle; d.stretch = pb.Stretch; d.amount = pb.Amount;
                 foreach (var p in pb.RawPositions) d.path.Add(space != null ? space.InverseTransformPoint(p) : p);
@@ -164,6 +166,7 @@ public static class SceneStore
                     }
                     var pb = root.AddComponent<GesturePlayback>();
                     pb.Init(path2, (StrokeMotionMode)d.mode, d.duration, turns, path2[0]);
+                    pb.SetAnchor(!d.stillAtEnd);
                     pb.SetFollow(d.lag, d.swing, d.settle, d.stretch);
                     if (Mathf.Abs(d.amount - 1f) > 1e-4f) pb.SetAmount(d.amount);
                     pb.FollowClock(d.phase, d.speed, 0f);   // same speed, same place in the loop as when saved

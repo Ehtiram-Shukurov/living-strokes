@@ -86,7 +86,7 @@ public class GuidePanel : MonoBehaviour
         Show("READY", "Draw a stroke",
             menuOpen ? "Hand menu open. Look away from your left palm to close it."
                      : "Hold the right trigger and move.\nLeft stick click hides this panel.\nRight stick click: light on or off.",
-            GuideHint.Trigger("Draw (press harder = thicker)"), GuideHint.StickLR("Color"), GuideHint.StickUD("Brush size"), GuideHint.A("Two colors"), GuideHint.Grip("Group"), GuideHint.B("Undo"));
+            GuideHint.Trigger("Draw (press harder = thicker)"), GuideHint.StickLR("Color"), GuideHint.StickUD("Brush size"), GuideHint.Grip("Pick strokes"), GuideHint.B("Undo"));
         SetSwatch(true);
         swatch.color = brush;
         swatchText.text = (halfWidth * 200f).ToString("0.0") + " cm  |  " + strokeCount + (strokeCount == 1 ? " stroke" : " strokes");
