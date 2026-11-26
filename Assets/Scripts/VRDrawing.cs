@@ -251,8 +251,29 @@ public class VRDrawing : MonoBehaviour
         RefreshGuide();
     }
 
+    // Motion changes made to strokes that already existed, newest last. Each remembers how many strokes had been drawn,
+    // so B undoes things in the order they happened.
+    class MotionChange { public int drawn; public List<MotionState> before; }
+    readonly List<MotionChange> motionChanges = new List<MotionChange>();
+    int drawn;
+
+    public void RememberMotion(List<MotionState> before)
+    {
+        motionChanges.Add(new MotionChange { drawn = drawn, before = before });
+        if (motionChanges.Count > 20) motionChanges.RemoveAt(0);
+    }
+
     public void UndoLast()
     {
+        int last_ = motionChanges.Count - 1;
+        if (last_ >= 0 && motionChanges[last_].drawn >= drawn)
+        {
+            foreach (var state in motionChanges[last_].before) state.Restore();
+            motionChanges.RemoveAt(last_);
+            Toast("Undid the last motion change");
+            RefreshGuide();
+            return;
+        }
         strokes.RemoveAll(s => s == null);
         if (strokes.Count == 0)
         {
@@ -262,6 +283,7 @@ public class VRDrawing : MonoBehaviour
         var last = strokes[strokes.Count - 1];
         strokes.RemoveAt(strokes.Count - 1);
         Destroy(last);
+        drawn--;
         rightController.SendHapticImpulse(0, 0.5f, 0.08f);
         Toast("Undid last stroke");
         RefreshGuide();
@@ -375,6 +397,7 @@ public class VRDrawing : MonoBehaviour
         builder.Build(currentMesh, info.closed);
 
         strokeCount++;
+        drawn++;
         if (recorder != null) recorder.StartRecording(currentStrokeObj);
     }
 
@@ -422,6 +445,8 @@ public class VRDrawing : MonoBehaviour
         if (strokes.Count > 0) SceneStore.Save(strokes, artworkParent, SceneStore.AutosavePath);
         foreach (var s in strokes) if (s != null) Destroy(s);
         strokes.Clear();
+        drawn = 0;
+        motionChanges.Clear();
         var loaded = SceneStore.Load(path, artworkParent, paintMaterial);
         strokes.AddRange(loaded);
         strokeCount = strokes.Count;
@@ -448,6 +473,8 @@ public class VRDrawing : MonoBehaviour
             Destroy(child.gameObject);
         strokes.Clear();
         strokeCount = 0;
+        drawn = 0;
+        motionChanges.Clear();
         Toast("Cleared all strokes");
         RefreshGuide();
     }

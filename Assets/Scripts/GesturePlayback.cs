@@ -771,6 +771,24 @@ public class GesturePlayback : MonoBehaviour
         ApplySpeed();
     }
 
+    // Makes the stroke still again (used by undo). The stroke keeps its material; only the motion goes.
+    public void RemoveMotion()
+    {
+        foreach (var r in GetComponentsInChildren<MeshRenderer>())
+        {
+            var mat = r.material;
+            mat.SetFloat("_Amplitude", 0f);
+            mat.SetFloat("_RigidMode", 0f);
+            mat.SetFloat("_ShakeMode", 0f);
+            mat.SetFloat("_FollowMode", 0f);
+            mat.SetFloat("_LightRange", 0f);
+            mat.SetFloat("_Stretch", 0f);
+            r.ResetLocalBounds();
+        }
+        ownMaterials.Clear();
+        Destroy(this);
+    }
+
     void OnDestroy()
     {
         var cpu = GetComponent<GesturePlaybackCPU>();

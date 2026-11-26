@@ -594,15 +594,41 @@ public class GestureRecorder : MonoBehaviour
     IEnumerator RunGroup(List<GameObject> strokes)
     {
         IsRecording = true;
-        groupMode = true;
         currentStroke = strokes[0];
-        yield return RecordHold(false);
-        if (!Aborted && recordedPositions != null)
+        var before = strokes.ConvertAll(MotionState.Capture);
+        bool changed = false;
+
+        var single = strokes.Count == 1 ? strokes[0].GetComponent<GesturePlayback>() : null;
+        if (single != null && single.RawPositions != null)
         {
-            var group = ApplyTake(strokes);
-            yield return StyleLoop(strokes, group);
+            // One stroke that already moves: change it where it is. Grip records a new movement.
+            groupMode = false;
+            motionMode = single.Mode;
+            followLag = single.Lag;
+            followSwing = single.Swing;
+            followSettle = single.Settle;
+            followStretch = single.Stretch;
+            takeRotations = single.RawRotations;
+            recordedPositions = new List<Vector3>(single.RawPositions);
+            recordedRotations = single.RawRotations;
+            recordedSeconds = single.RecordedDuration;
+            changed = true;
+            yield return StyleLoop(strokes, new List<GesturePlayback> { single });
         }
-        else if (!Aborted) Toast("Group cancelled");
+        else
+        {
+            groupMode = true;
+            yield return RecordHold(false);
+            if (!Aborted && recordedPositions != null)
+            {
+                var group = ApplyTake(strokes);
+                changed = true;
+                yield return StyleLoop(strokes, group);
+            }
+            else if (!Aborted) Toast("Group cancelled");
+        }
+        var drawingForUndo = GetComponent<VRDrawing>();
+        if (changed && drawingForUndo != null) drawingForUndo.RememberMotion(before);
         while (AnyHeld()) yield return null;
         groupMode = false;
         var drawing = GetComponent<VRDrawing>();

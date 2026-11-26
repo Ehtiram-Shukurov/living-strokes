@@ -234,6 +234,55 @@ public class GestureRecorderSelfTest : MonoBehaviour
         foreach (var s in strokes) Destroy(s);
     }
 
+    // One moving stroke can be changed without recording again, and B undoes that change.
+    IEnumerator CheckEditAndUndo(Material mat)
+    {
+        var drawing = recorder.GetComponent<VRDrawing>();
+        var stroke = StrokeFactory.Build("SelfTestEdit", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 2.8f, 1.5f));
+        var pb = stroke.AddComponent<GesturePlayback>();
+        pb.Init(Flick(), StrokeMotionMode.Rope, 1.5f);
+        Vector3 tipBefore = pb.MotionAt(StrokeMotionMode.Rope, 1f, 0.4f);
+
+        drawing.SelectNear(stroke.transform.TransformPoint(stroke.GetComponent<StrokeInfo>().centerline[10]));
+        yield return null;
+        yield return WaitTitle("Style: Rope");              // straight to the style screen, nothing re-recorded
+        Check(stroke.GetComponent<GesturePlayback>() == pb && (pb.MotionAt(StrokeMotionMode.Rope, 1f, 0.4f) - tipBefore).magnitude < 1e-4f,
+              "selecting one moving stroke reopens it with the same movement");
+        yield return Press(Right);
+        yield return WaitTitle("Style: Pulse");
+        yield return Press(Trigger);
+        yield return new WaitForSeconds(1.2f);
+        Check(!recorder.IsRecording && pb.Mode == StrokeMotionMode.Pulse, "the edit is saved");
+
+        drawing.UndoLast();
+        yield return null;
+        var after = stroke.GetComponent<GesturePlayback>();
+        Check(after != null && after.Mode == StrokeMotionMode.Rope && stroke != null, "B undoes the motion change, not the stroke");
+
+        // A group of still strokes: undo makes them still again.
+        var a = StrokeFactory.Build("SelfTestUndoA", mat, 40, 0.2f, 0.01f, null, new Vector3(0.5f, 2.8f, 1.5f));
+        var b = StrokeFactory.Build("SelfTestUndoB", mat, 40, 0.2f, 0.01f, null, new Vector3(0.8f, 2.8f, 1.5f));
+        drawing.SelectNear(a.transform.TransformPoint(a.GetComponent<StrokeInfo>().centerline[10]));
+        drawing.SelectNear(b.transform.TransformPoint(b.GetComponent<StrokeInfo>().centerline[10]));
+        yield return null;
+        yield return WaitTitle("Hold the trigger and move");
+        yield return HoldTrigger(0.8f);
+        yield return WaitTitle("Style:");
+        yield return Press(Trigger);
+        yield return new WaitForSeconds(1.2f);
+        Check(a.GetComponent<GesturePlayback>() != null && b.GetComponent<GesturePlayback>() != null, "the group moves");
+        drawing.UndoLast();
+        yield return null;
+        yield return null;
+        Check(a != null && b != null && a.GetComponent<GesturePlayback>() == null && b.GetComponent<GesturePlayback>() == null
+              && Mathf.Approximately(a.GetComponentInChildren<MeshRenderer>().material.GetFloat("_Amplitude"), 0f),
+              "undo makes a newly animated group still again");
+        yield return Press(Left);                           // put the chosen style back to where the rest of the test expects it
+        Destroy(stroke);
+        Destroy(a);
+        Destroy(b);
+    }
+
     // A recorded take is saved with what the controller really tracked, and copies are not saved again.
     IEnumerator CheckExport(Material mat)
     {
@@ -778,6 +827,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
 
         yield return CheckSameAsLast(mat);
         yield return CheckGroup(mat);
+        yield return CheckEditAndUndo(mat);
         yield return CheckExport(mat);
         CheckLight(mat);
         CheckFollowThrough(mat);
