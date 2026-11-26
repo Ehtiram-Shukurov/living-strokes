@@ -46,6 +46,47 @@ public static class FollowThrough
         return Spring(target, frames, loopSeconds, anchorEnd, swing);
     }
 
+    // Stretch: parts of the stroke that move fast get longer. Each stretch is added up from the still end and pushed
+    // along the bent curve, so neighbouring points stay in order and the shape is kept. Returns how much each point is
+    // stretched (0 to 0.25), which the shader uses to make the tube thinner there. data is changed in place.
+    // rest: the stroke's centerline at the Points positions (same space as data). Closed strokes are left alone.
+    public static float[] AddStretch(Vector3[] data, int frames, Vector3[] rest, float stretch, int anchorEnd)
+    {
+        if (stretch <= 0f || anchorEnd == 5 || rest == null || rest.Length != Points) return null;
+        int step = Mathf.Max(1, Mathf.RoundToInt(0.03f * frames));
+        int free = anchorEnd == 4 ? 0 : Points - 1;
+        float reference = 1e-6f;
+        for (int k = 0; k < frames; k++)
+            reference = Mathf.Max(reference, (data[k * Points + free] - data[((k - step + frames) % frames) * Points + free]).magnitude);
+
+        var e = new float[data.Length];
+        var raw = new float[Points];
+        var p = new Vector3[Points];
+        for (int k = 0; k < frames; k++)
+        {
+            int before = ((k - step + frames) % frames) * Points;
+            for (int i = 0; i < Points; i++)
+                raw[i] = 0.25f * stretch * Mathf.Clamp01((data[k * Points + i] - data[before + i]).magnitude / reference);
+            for (int i = 0; i < Points; i++)   // a little smoothing along the stroke
+                e[k * Points + i] = 0.25f * raw[Mathf.Max(i - 1, 0)] + 0.5f * raw[i] + 0.25f * raw[Mathf.Min(i + 1, Points - 1)];
+            for (int i = 0; i < Points; i++) p[i] = rest[i] + data[k * Points + i];
+
+            // Walk from the still end to the free end, adding each segment's extra length along the bent curve.
+            float extra = 0f;
+            for (int n = 1; n < Points; n++)
+            {
+                int i = anchorEnd == 4 ? Points - 1 - n : n;
+                int prev = anchorEnd == 4 ? i + 1 : i - 1;
+                float segment = (rest[i] - rest[prev]).magnitude;
+                extra += 0.5f * (e[k * Points + i] + e[k * Points + prev]) * segment;
+                Vector3 along = p[Mathf.Min(i + 1, Points - 1)] - p[Mathf.Max(i - 1, 0)];
+                if (anchorEnd == 4) along = -along;
+                if (along.sqrMagnitude > 1e-12f) data[k * Points + i] += along.normalized * extra;
+            }
+        }
+        return e;
+    }
+
     // Runs the springs over several loops until one loop matches the next, so the stored loop has no seam.
     static Vector3[] Spring(Vector3[] target, int frames, float loopSeconds, int anchorEnd, float swing)
     {

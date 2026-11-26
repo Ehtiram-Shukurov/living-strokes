@@ -263,6 +263,39 @@ public class GestureRecorderSelfTest : MonoBehaviour
         int outside = VerticesOutsideBounds(stroke, pb);
         Check(outside == 0, "the swinging stroke stays inside its bounds (" + outside + " samples outside)");
 
+        pb.SetFollow(0.15f, 0.7f, 0.5f, 1f);
+        float most = 0f, least = 1f;
+        for (int k = 0; k < 400; k++)
+        {
+            float e = pb.StretchAt(StrokeMotionMode.Rope, 1f, k / 400f);
+            most = Mathf.Max(most, e);
+            least = Mathf.Min(least, e);
+        }
+        Check(most > 0.2f && most <= 0.2501f && least < 0.01f, "Stretch lengthens fast parts up to 25 percent and none when still (" + (most * 100f).ToString("0") + " percent)");
+        // Length of the drawn centerline at its most stretched moment, with and without Stretch, and no point overtaking
+        // the next one (the shape keeps its order).
+        float fastest = 0f, fastPhase = 0f;
+        for (int k = 0; k < 400; k++) { float e = pb.StretchAt(StrokeMotionMode.Rope, 0.8f, k / 400f); if (e > fastest) { fastest = e; fastPhase = k / 400f; } }
+        System.Func<float> drawnLength = () =>
+        {
+            float total = 0f;
+            Vector3 previous = pb.CenterlineAt(0f) + pb.MotionAt(StrokeMotionMode.Rope, 0f, fastPhase);
+            for (int j = 1; j <= 200; j++)
+            {
+                Vector3 p = pb.CenterlineAt(j / 200f) + pb.MotionAt(StrokeMotionMode.Rope, j / 200f, fastPhase);
+                total += (p - previous).magnitude;
+                previous = p;
+            }
+            return total;
+        };
+        float stretchedLength = drawnLength();
+        pb.SetFollow(0.15f, 0.7f, 0.5f, 0f);
+        float plainLength = drawnLength();
+        pb.SetFollow(0.15f, 0.7f, 0.5f, 1f);
+        Check(stretchedLength > plainLength * 1.03f, "Stretch makes the moving stroke longer (" + (plainLength * 100f).ToString("0.0") + " to " + (stretchedLength * 100f).ToString("0.0") + " cm)");
+        int outsideStretched = VerticesOutsideBounds(stroke, pb);
+        Check(outsideStretched == 0, "the stretched stroke stays inside its bounds (" + outsideStretched + " samples outside)");
+
         pb.SetMode(StrokeMotionMode.Pulse);
         bool offForPulse = Mathf.Approximately(Mat(stroke, "_FollowMode"), 0f);
         pb.SetMode(StrokeMotionMode.Rope);

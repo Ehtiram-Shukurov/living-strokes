@@ -43,6 +43,8 @@ Shader "Custom/LivingStroke_GPU"
         // Follow-through (Rope with Lag, Swing or Settle): the whole motion baked per point (x) per moment (y), meters.
         _FollowTex ("Follow-through Texture (Float)", 2D) = "black" {}
         _FollowMode ("Follow-through", Float) = 0.0
+        // Stretch (follow-through, open Rope only): baked into the texture; alpha says how much thinner the tube gets.
+        _Stretch ("Stretch", Float) = 0.0
     }
     SubShader
     {
@@ -101,6 +103,7 @@ Shader "Custom/LivingStroke_GPU"
                 float _GrabU;
                 float _PinFar;
                 float _FollowMode;
+                float _Stretch;
                 float4 _FollowTex_TexelSize;
             CBUFFER_END
 
@@ -209,6 +212,15 @@ Shader "Custom/LivingStroke_GPU"
                 return saturate((speed - _LightLow * ua) / _LightRange);
             }
 
+            // Stretch: how much longer this part of the stroke is right now (0 to 0.25), baked in the alpha channel.
+            float StretchAt(float u, float x)
+            {
+                float points = max(_FollowTex_TexelSize.z, 2.0);
+                float cu = (saturate(u) * (points - 1.0) + 0.5) / points;
+                float cv = frac(x) + 0.5 * _FollowTex_TexelSize.y;
+                return SAMPLE_TEXTURE2D_LOD(_FollowTex, sampler_FollowTex, float2(cu, cv), 0).w;
+            }
+
             // Rotates v by the rotation that has axis * sin = k and cos = c.
             float3 Tilt(float3 v, float3 k, float c)
             {
@@ -261,6 +273,8 @@ Shader "Custom/LivingStroke_GPU"
 
                     // Tilt the ring with the bend, so the tube stays round and the highlight follows it.
                     float3 T = IN.tangentOS;
+                    float3 k = float3(0, 0, 0);
+                    float c = 1.0;
                     if (_Length > 0.0 && dot(T, T) > 0.5)
                     {
                         float u0 = max(u - 0.02, 0.0);
@@ -269,10 +283,18 @@ Shader "Custom/LivingStroke_GPU"
                         float along = dot(slope, T);
                         // Never let the new direction point backwards: the rotation would flip where the line folds.
                         float3 bent = normalize(T * max(1.0 + along, 0.25) + (slope - T * along));
-                        float3 k = cross(T, bent);
-                        float c = dot(T, bent);
+                        k = cross(T, bent);
+                        c = dot(T, bent);
                         animatedPos = IN.positionOS.xyz - IN.fromCenter + d + Tilt(IN.fromCenter, k, c);
                         normalOS = Tilt(normalOS, k, c);
+                    }
+
+                    // Stretch: the longer shape is already in the texture; keep the volume by making the tube thinner there.
+                    if (_FollowMode > 0.5 && _Stretch > 0.0)
+                    {
+                        float e = StretchAt(u, timeOffset);
+                        float3 center = IN.positionOS.xyz - IN.fromCenter + d;
+                        animatedPos = center + (animatedPos - center) / sqrt(1.0 + e);
                     }
                 }
                 else

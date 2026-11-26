@@ -8,7 +8,7 @@ using TMPro;
 //   1. Record        hold the trigger and move your hand, let go to stop. Grip = leave it still, B = delete it,
 //                    A = give it the same movement as the last saved stroke
 //   2. Style         thumbstick left/right = style, thumbstick up/down = faster/slower, Trigger = save, Grip = record again,
-//                    A (Rope only) = Feel: thumbstick up/down picks Lag, Swing or Settle, left/right changes it, A = done
+//                    A (Rope only) = Feel: thumbstick up/down picks Lag, Swing, Settle or Stretch, left/right changes it, A = done
 // The same buttons mean the same thing everywhere: Trigger = yes, Grip = no or back, thumbstick = choose or adjust, B = undo.
 public class GestureRecorder : MonoBehaviour
 {
@@ -63,6 +63,8 @@ public class GestureRecorder : MonoBehaviour
     [Range(0f, 1f)] public float followSwing = 0f;
     [Tooltip("Seconds of stillness added after your movement, so the stroke comes to rest before it repeats.")]
     [Range(0f, 2f)] public float followSettle = 0f;
+    [Tooltip("Fast parts of the stroke get longer and thinner, then come back. Open strokes only.")]
+    [Range(0f, 1f)] public float followStretch = 0f;
 
     [Header("Travelling light and reuse")]
     [Tooltip("Parts of a stroke brighten while they play a fast part of your movement. Right thumbstick click switches it.")]
@@ -93,7 +95,7 @@ public class GestureRecorder : MonoBehaviour
     List<Quaternion> lastRotations;
     float lastSeconds;
     StrokeMotionMode lastMode;
-    float lastLag, lastSwing, lastSettle;
+    float lastLag, lastSwing, lastSettle, lastStretch;
     GesturePlayback lastSource;
     Vector3 lastStart;
 
@@ -134,6 +136,7 @@ public class GestureRecorder : MonoBehaviour
         GesturePlayback.FollowLag = followLag;
         GesturePlayback.FollowSwing = followSwing;
         GesturePlayback.FollowSettle = followSettle;
+        GesturePlayback.FollowStretch = followStretch;
         GesturePlayback.LoopMode = loopShape;
         GesturePlayback.ExportOnInit = exportTakes;
         GesturePlayback.ExportLabel = exportLabel;
@@ -162,6 +165,7 @@ public class GestureRecorder : MonoBehaviour
         GesturePlayback.FollowLag = lastLag;    // and it moves with the same feel as the one it copies
         GesturePlayback.FollowSwing = lastSwing;
         GesturePlayback.FollowSettle = lastSettle;
+        GesturePlayback.FollowStretch = lastStretch;
         playback.Init(lastPositions, lastMode, lastSeconds, lastRotations);
         if (lastSource != null)
             playback.FollowClock(lastSource.PlaybackPhase, lastSource.Speed,
@@ -478,6 +482,7 @@ public class GestureRecorder : MonoBehaviour
                     lastLag = playback.Lag;
                     lastSwing = playback.Swing;
                     lastSettle = playback.Settle;
+                    lastStretch = playback.Stretch;
                     lastSource = playback;
                     lastStart = StartPoint(stroke);
                     break;
@@ -492,22 +497,22 @@ public class GestureRecorder : MonoBehaviour
 
     // Feel screen for Rope: three dials that change how the stroke follows your movement, shown live.
     // The values stay for the next strokes until you change them again.
-    static readonly string[] DialNames = { "Lag", "Swing", "Settle" };
-    static readonly float[] DialStep = { 0.05f, 0.1f, 0.25f };
-    static readonly float[] DialMax = { 0.4f, 1f, 1.5f };
+    static readonly string[] DialNames = { "Lag", "Swing", "Settle", "Stretch" };
+    static readonly float[] DialStep = { 0.05f, 0.1f, 0.25f, 0.1f };
+    static readonly float[] DialMax = { 0.4f, 1f, 1.5f, 1f };
     int dial;
 
-    float DialValue(int i) { return i == 0 ? followLag : (i == 1 ? followSwing : followSettle); }
+    float DialValue(int i) { return i == 0 ? followLag : (i == 1 ? followSwing : (i == 2 ? followSettle : followStretch)); }
 
     void SetDial(int i, float value)
     {
         value = Mathf.Clamp(Mathf.Round(value / DialStep[i]) * DialStep[i], 0f, DialMax[i]);
-        if (i == 0) followLag = value; else if (i == 1) followSwing = value; else followSettle = value;
+        if (i == 0) followLag = value; else if (i == 1) followSwing = value; else if (i == 2) followSettle = value; else followStretch = value;
     }
 
     static string DialText(int i, float v)
     {
-        if (i == 1) return v <= 0f ? "off" : v.ToString("0.0");
+        if (i == 1 || i == 3) return v <= 0f ? "off" : v.ToString("0.0");
         return v <= 0f ? "off" : v.ToString("0.00") + " s";
     }
 
@@ -529,7 +534,7 @@ public class GestureRecorder : MonoBehaviour
                 continue;
             }
             SetDial(dial, DialValue(dial) + (pressed == Btn.Right ? 1f : -1f) * DialStep[dial]);
-            playback.SetFollow(followLag, followSwing, followSettle);
+            playback.SetFollow(followLag, followSwing, followSettle, followStretch);
         }
     }
 

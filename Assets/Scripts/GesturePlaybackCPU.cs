@@ -31,6 +31,7 @@ public class GesturePlaybackCPU : MonoBehaviour
     int shakeFrames;
     Vector3[] follow;  // follow-through, frame-major, FollowThrough.Points per frame (null = plain Rope)
     int followFrames;
+    float[] thin;      // stretch per point per frame (null = none)
     readonly List<Target> targets = new List<Target>();
 
     public void Init(Vector3[] gestureOffsets, float density, float power, int envelopeMode, float speed, float amplitude,
@@ -61,10 +62,29 @@ public class GesturePlaybackCPU : MonoBehaviour
         shakeFrames = frames;
     }
 
-    public void SetFollow(Vector3[] data, int frames)
+    public void SetFollow(Vector3[] data, int frames, float[] stretchThin = null)
     {
         follow = data;
         followFrames = frames;
+        thin = data != null ? stretchThin : null;
+    }
+
+    // Same as the shader's StretchAt: bilinear in the stretch values.
+    public static float StretchAt(float[] thin, int frames, float u, float time)
+    {
+        if (thin == null) return 0f;
+        int points = FollowThrough.Points;
+        float px = Mathf.Clamp01(u) * (points - 1);
+        int x0 = Mathf.Min(Mathf.FloorToInt(px), points - 2);
+        float fx = px - x0;
+        float py = (time - Mathf.Floor(time)) * frames;
+        int y0 = Mathf.FloorToInt(py);
+        float fy = py - y0;
+        int ya = ((y0 % frames) + frames) % frames;
+        int yb = (ya + 1) % frames;
+        float a = Mathf.Lerp(thin[ya * points + x0], thin[ya * points + x0 + 1], fx);
+        float b = Mathf.Lerp(thin[yb * points + x0], thin[yb * points + x0 + 1], fx);
+        return Mathf.Lerp(a, b, fy);
     }
 
     public void SetShape(float newDensity, float newPower, int newEnvelopeMode, float newAmplitude, bool newRigid = false)
@@ -150,7 +170,7 @@ public class GesturePlaybackCPU : MonoBehaviour
             // per vertex). This keeps the CPU side a fair baseline rather than a slow one.
             float lastU = -1f;
             Vector3 d = Vector3.zero, k = Vector3.zero;
-            float c = 1f;
+            float c = 1f, e = 0f;
             for (int i = 0; i < t.original.Length; i++)
             {
                 if (t.u[i] != lastU)
@@ -158,8 +178,10 @@ public class GesturePlaybackCPU : MonoBehaviour
                     lastU = t.u[i];
                     RingMotion(offsets, lastU, time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar,
                                length, t.tangents[i], out d, out k, out c, follow, followFrames);
+                    e = StretchAt(thin, followFrames, lastU, time);
                 }
-                t.work[i] = t.original[i] - t.fromCenter[i] + d + Tilt(t.fromCenter[i], k, c);
+                Vector3 center = t.original[i] - t.fromCenter[i] + d;
+                t.work[i] = center + Tilt(t.fromCenter[i], k, c) / Mathf.Sqrt(1f + e);
                 t.workNormals[i] = Tilt(t.normals[i], k, c);
             }
             t.mesh.SetVertices(t.work);
