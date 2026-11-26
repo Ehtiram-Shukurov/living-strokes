@@ -21,7 +21,7 @@ Instructions appear on a panel that floats a little to the left of your view, be
 
 1. **Draw** — hold the right trigger and move. Press harder for a thicker line. Strokes are smoothed, round and tapered
 2. **Record your movement** — hold the trigger, move your hand the way the stroke should move, let go. Grip keeps it as a still drawing instead, B deletes it, A gives it the same movement as the last saved stroke (strokes farther away play it a little later). A white dot marks the end Rope keeps still. A thin line shows where your controller has been. The stroke stays still while you record (also when you record again), so you only see your own movement
-3. **Adjust and save** — the stroke already moves, with follow-through: the free end trails a little and swings past. Flick the thumbstick left or right to move the still end to the other side, up or down for faster or slower, trigger to save, grip to record again. A opens **More** (up/down picks, left/right changes, grip goes back): the style; Lag (the free end trails behind), Swing (it swings past and back), Settle (a still pause so it comes to rest) and Stretch (fast parts get longer and thinner). All four off = plain Rope
+3. **Keep it** — the stroke already moves, and bounces a little past your movement. Thumbstick left or right moves the still end to the other side, up or down changes the speed, trigger keeps it, grip records again. A opens **More**: the style, and Bounce (off, soft, medium, strong)
 
 Styles:
 - **Rope** (default) — like a rope you shake: one end of the stroke stays still and your movement runs down to the free end, which moves as far as your hand did. On a closed loop the join stays still
@@ -37,28 +37,26 @@ One loop lasts as long as your recording, and the stroke moves by the real dista
 
 ## Controls
 
-Right controller. The same buttons mean the same thing everywhere.
+The first time, a welcome card offers an 8 step tutorial. Right stick click shows the controls again.
 
-| Button | Meaning | While drawing | After a stroke |
+| Button (right) | While drawing | Strokes picked | After a stroke |
 |---|---|---|---|
-| Trigger | Yes, do it | Draw (harder = thicker) | Record (hold), save |
-| Grip | Back (while drawing: grab strokes) | Pick strokes (hold and touch); with trigger: move | Keep still, record again |
-| Thumbstick left / right | Change | Color | Move the still end |
-| Thumbstick up / down | More / less | Brush size | Speed |
-| A | More | | Same as last (record screen), More menu |
-| B | Delete, undo | Undo | Delete the new stroke |
+| Trigger | Draw (harder = thicker) | Done | Record (hold), keep |
+| Grip on a stroke | Squeeze: pick. Hold and move: drag | Add or remove | Keep still, record again |
+| A | | Animate / change motion | Same as last, More |
+| B | Undo | Delete | Delete |
+| Thumbstick | Color, size | | Still end, speed |
 
-Strokes have a soft glow (Glow Shell on VRDrawing).
+**Picking and groups.** The stroke you would grab lights up. Squeeze strokes to pick them, then press A and perform once: all of them get the movement, starting with the ones nearest where your hand began, so it travels through them like a wave. Strokes animated together stay a group: squeezing one picks all of it, and squeezing one again lets go of just that one.
 
-Move and copy: while holding grip, hold the trigger and the picked strokes follow your hand, turning with it; their movement turns with them. Press A while moving to leave a copy there (copies farther away play a little later). B undoes it.
+**Moving and copying.** Hold grip on a stroke and move to drag it (or everything picked, or its whole group). It turns with your hand and its movement turns with it. Press A while dragging to leave a copy there; copies farther away play a little later.
 
-Hold grip and touch one moving stroke to change it later without recording again; grip there records a new movement. B there deletes what you picked. B (while drawing) undoes the last motion change or deletion before it undoes strokes.
-
-Hold grip and touch strokes to select several (they turn lighter), then let go and perform one movement: all of them get it, starting with the ones nearest where your hand began, so it travels through them like a wave. For a group, More also has Paint: sweep through the strokes with the trigger held to set the order they move in, or switch to Amount (stick left/right) and touch strokes to make them follow more or less.
+B undoes the last move, copy, deletion or motion change before it undoes strokes. After Delete All or a load, B brings the previous drawing back.
 
 Left hand menu (look at your left palm): passthrough toggle and delete all.
-Right thumbstick click: travelling light on or off (parts of a stroke brighten while they play a fast part of your movement).
-Left controller X saves the drawing (with all movements). Y twice loads the last save. The drawing is also autosaved when the app is paused or closed, and the next time you start the app that autosave counts as your last save. After Delete All or a load, B brings the previous drawing back.
+Right thumbstick click: help card (controls and tutorial). While moving, parts of a stroke brighten when they play a fast part of your movement.
+Measuring: hold the left thumbstick click for 2 seconds to save every recorded movement to files; both stick clicks start the frame time benchmark.
+Left controller X saves the drawing (with all movements). Y twice loads the last save. The drawing is also autosaved when the app is paused or closed, and the next time you start the app that autosave counts as your last save.
 Left thumbstick click: photo mode, hides the instruction panel and the brush dot for screenshots and videos.
 
 ---

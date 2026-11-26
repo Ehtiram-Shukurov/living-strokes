@@ -166,95 +166,134 @@ public class GestureRecorderSelfTest : MonoBehaviour
         Check(Mathf.Abs(behind - 0.6f * recorder.sameMovementLag) < 0.01f, "the farther stroke plays it later (" + behind.ToString("0.00") + " of a loop)");
     }
 
-    // Hold grip, touch strokes, let go: one movement for all of them, farther ones later.
+    VRDrawing Drawing { get { return recorder.GetComponent<VRDrawing>(); } }
+
+    // A quick squeeze of the grip button at a point.
+    void Squeeze(Vector3 at)
+    {
+        Drawing.GripDown(at, Quaternion.identity);
+        Drawing.GripUp();
+    }
+
+    static Vector3 PointOn(GameObject stroke, int i = 10)
+    {
+        return stroke.transform.TransformPoint(stroke.GetComponent<StrokeInfo>().centerline[i]);
+    }
+
+    static int Group(GameObject stroke) { return stroke.GetComponent<StrokeInfo>().group; }
+
+    // The stroke you see is the stroke you can grab, even when it has moved far from where it was drawn.
+    IEnumerator CheckPickingMovingStroke(Material mat)
+    {
+        var stroke = StrokeFactory.Build("SelfTestSeen", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 5f, 1.5f));
+        var pb = stroke.AddComponent<GesturePlayback>();
+        pb.Init(Flick(), StrokeMotionMode.Rope, 1.5f);
+        float peak = 0f, most = 0f;
+        for (int k = 0; k < 100; k++)
+        {
+            float far = pb.MotionAt(StrokeMotionMode.Rope, 1f, k / 100f).magnitude;
+            if (far > most) { most = far; peak = k / 100f; }
+        }
+        pb.FollowClock(peak, 0.0001f, 0f);   // hold the loop at its farthest moment
+        yield return null;
+        var line = stroke.GetComponent<StrokeInfo>().centerline;
+        pb.CurrentMotion(1f, out Vector3 offset, out Quaternion turn);
+        Vector3 seen = stroke.transform.TransformPoint(line[line.Count - 1] + offset);
+        float away = (seen - PointOn(stroke, line.Count - 1)).magnitude;
+        Check(away > Drawing.pickRadius * 1.5f && Drawing.FindStroke(seen) == stroke,
+              "a moving stroke is grabbed where you see it (" + (away * 100f).ToString("0") + " cm from where it was drawn)");
+        Check(Drawing.FindStroke(seen + new Vector3(0f, 0f, 0.5f)) == null, "empty air grabs nothing");
+        Destroy(stroke);
+        yield return null;
+    }
+
+    // Squeeze strokes to pick them, A to give them one movement; they stay a group.
     IEnumerator CheckGroup(Material mat)
     {
-        var drawing = recorder.GetComponent<VRDrawing>();
+        var drawing = Drawing;
         if (drawing == null) { Check(false, "the recorder has a VRDrawing for groups"); yield break; }
         var strokes = new System.Collections.Generic.List<GameObject>();
         for (int i = 0; i < 3; i++)
             strokes.Add(StrokeFactory.Build("SelfTestGroup" + i, mat, 40, 0.2f, 0.01f, null, new Vector3(-0.3f + 0.3f * i, 2.4f, 1.5f)));
-        foreach (var s in strokes) drawing.SelectNear(s.transform.TransformPoint(s.GetComponent<StrokeInfo>().centerline[10]));
-        Check(drawing.SelectedCount == 3, "touching strokes selects them (" + drawing.SelectedCount + ")");
-        Check(Mathf.Approximately(strokes[0].GetComponentInChildren<MeshRenderer>().material.GetFloat("_Highlight"), 1f), "selected strokes are shown lighter");
-        yield return null;                                 // grip is not held, so the selection ends and the group starts
+        foreach (var s in strokes) Squeeze(PointOn(s));
+        yield return new WaitForSeconds(0.3f);
+        Check(drawing.PickedCount == 3 && !recorder.IsRecording, "three squeezes pick three strokes and nothing starts by itself");
+        Check(Mathf.Approximately(strokes[0].GetComponentInChildren<MeshRenderer>().material.GetFloat("_Highlight"), 1f), "picked strokes are shown lighter");
+        Check(Title.Contains("3 strokes picked"), "the panel says how many are picked ('" + Title + "')");
+        CheckShortText("picked screen");
+
+        drawing.AnimatePicked();
         yield return WaitTitle("Hold the trigger and move");
-        Check(recorder.IsRecording, "letting go of grip starts one recording for the group");
         yield return HoldTrigger(0.8f);
         yield return WaitTitle("Style:");
         var group = strokes.ConvertAll(s => s.GetComponent<GesturePlayback>());
         Check(group.TrueForAll(p => p != null), "every stroke in the group gets the movement");
-        if (group.TrueForAll(p => p != null))
-        {
-            bool same = true;
-            for (int i = 1; i < 3; i++) same &= group[i].Offsets.Length == group[0].Offsets.Length && (group[i].Offsets[5] - group[0].Offsets[5]).sqrMagnitude < 1e-10f;
-            Check(same, "they share the same movement");
-            Vector3 start = group[0].RawPositions[0];
-            float d0 = Vector3.Distance(strokes[0].transform.TransformPoint(strokes[0].GetComponent<StrokeInfo>().centerline[0]), start);
-            float d2 = Vector3.Distance(strokes[2].transform.TransformPoint(strokes[2].GetComponent<StrokeInfo>().centerline[0]), start);
-            float behind = group[0].PlaybackPhase - group[2].PlaybackPhase;
-            Check(Mathf.Abs(behind - (d2 - d0) * recorder.sameMovementLag) < 0.01f, "farther strokes in the group play it later (" + behind.ToString("0.00") + " of a loop)");
-        }
-        if (group.TrueForAll(p => p != null))
-        {
-            yield return Press(Right);                     // flip the still ends
-            yield return new WaitForSeconds(0.2f);
-            Check(group.TrueForAll(p => !p.AnchorAtStart), "the thumbstick flips the still ends of the whole group");
-            yield return Press(Right);
-            yield return new WaitForSeconds(0.2f);
-        }
-        yield return ChangeStyle(Right);
-        Check(group.TrueForAll(p => p != null && p.Mode == group[0].Mode && p.Mode == StrokeMotionMode.Pulse), "changing style changes the whole group");
+        if (!group.TrueForAll(p => p != null)) yield break;
+        bool same = true;
+        for (int i = 1; i < 3; i++) same &= group[i].Offsets.Length == group[0].Offsets.Length && (group[i].Offsets[5] - group[0].Offsets[5]).sqrMagnitude < 1e-10f;
+        Check(same, "they share the same movement");
+        Vector3 start = group[0].RawPositions[0];
+        float d0 = Vector3.Distance(strokes[0].transform.TransformPoint(strokes[0].GetComponent<StrokeInfo>().centerline[0]), start);
+        float d2 = Vector3.Distance(strokes[2].transform.TransformPoint(strokes[2].GetComponent<StrokeInfo>().centerline[0]), start);
+        float behind = group[0].PlaybackPhase - group[2].PlaybackPhase;
+        Check(Mathf.Abs(behind - (d2 - d0) * recorder.sameMovementLag) < 0.01f, "farther strokes in the group play it later (" + behind.ToString("0.00") + " of a loop)");
 
-        // Paint timing: touch the right stroke, then the left one half a second later.
-        System.Func<int, Vector3> on = i => strokes[i].transform.TransformPoint(strokes[i].GetComponent<StrokeInfo>().centerline[10]);
-        yield return Press(A);                             // More
-        yield return WaitTitle("More: Style");
-        yield return Press(Up);                            // last row
-        yield return WaitTitle("More: Paint");
-        CheckShortText("More menu with Paint");
-        yield return Press(Trigger);
-        yield return WaitTitle("Paint: timing");
-        CheckShortText("Paint screen");
-        yield return new WaitForSeconds(0.4f);
-        handPinned = true;
-        pinnedHand = on(2);
-        GestureRecorder.DebugButtons = Trigger;
-        yield return new WaitForSeconds(0.1f);
-        float touchedFirst = Time.time;
-        yield return new WaitForSeconds(0.4f);
-        pinnedHand = on(0);
+        yield return Press(Right);                     // flip the still ends
         yield return new WaitForSeconds(0.2f);
-        GestureRecorder.DebugButtons = 0;
-        if (group.TrueForAll(p => p != null))
-        {
-            float lagLoops = group[2].PlaybackPhase - group[0].PlaybackPhase;
-            float expected = 0.4f * group[0].Speed;
-            Check(lagLoops > 0.6f * expected && lagLoops < 1.6f * expected,
-                  "a stroke touched later in the sweep moves later (" + lagLoops.ToString("0.00") + " loops, about " + expected.ToString("0.00") + " expected)");
-        }
-
-        // Paint amount: switch tool, lower the amount, touch the middle stroke.
+        Check(group.TrueForAll(p => !p.AnchorAtStart), "the thumbstick flips the still ends of the whole group");
         yield return Press(Right);
-        yield return WaitTitle("Paint: amount");
-        yield return Press(Down);
-        yield return new WaitForSeconds(0.4f);
-        pinnedHand = on(1);
-        GestureRecorder.DebugButtons = Trigger;
-        yield return new WaitForSeconds(0.3f);
-        GestureRecorder.DebugButtons = 0;
-        handPinned = false;
-        if (group[1] != null) Check(Mathf.Abs(group[1].Amount - 0.75f) < 0.001f && Mathf.Abs(group[0].Amount - 1f) < 0.001f,
-                                    "painting amount changes only the touched stroke (" + group[1].Amount.ToString("0.00") + ")");
-        yield return Press(Grip);                          // back to More
-        yield return WaitTitle("More: Paint");
-        yield return Press(Grip);                          // back to the style screen
-        yield return WaitTitle("Style:");
+        yield return new WaitForSeconds(0.2f);
+        yield return ChangeStyle(Right);
+        Check(group.TrueForAll(p => p.Mode == StrokeMotionMode.Pulse), "changing style changes the whole group");
         yield return Press(Trigger);
         yield return new WaitForSeconds(1.2f);
-        Check(!recorder.IsRecording && drawing.SelectedCount == 0, "saving ends the group and clears the selection");
-        Check(Mathf.Approximately(strokes[0].GetComponentInChildren<MeshRenderer>().material.GetFloat("_Highlight"), 0f), "the strokes are no longer shown as selected");
+        Check(!recorder.IsRecording && drawing.PickedCount == 0, "keeping ends the group screen and lets go of the strokes");
+        Check(Mathf.Approximately(strokes[0].GetComponentInChildren<MeshRenderer>().material.GetFloat("_Highlight"), 0f), "the strokes are no longer shown as picked");
+        Check(Group(strokes[0]) != 0 && Group(strokes[1]) == Group(strokes[0]) && Group(strokes[2]) == Group(strokes[0]), "they stay a group");
+
+        Squeeze(PointOn(strokes[0]));
+        Check(drawing.PickedCount == 3, "squeezing one stroke of a group picks all of it (" + drawing.PickedCount + ")");
+        Squeeze(PointOn(strokes[1]));
+        Check(drawing.PickedCount == 2 && !drawing.IsPicked(strokes[1]), "squeezing a picked stroke again lets go of just that one");
+        Squeeze(new Vector3(3f, 3f, 3f));
+        Check(drawing.PickedCount == 0, "a squeeze in empty air lets go of everything");
+
+        Squeeze(PointOn(strokes[0]));
+        drawing.AnimatePicked();
+        yield return WaitTitle("Style: Pulse");        // straight to its motion, nothing recorded again
+        float speed = group[2].Speed;
+        yield return Press(Up);
+        yield return new WaitForSeconds(0.2f);
+        Check(group[2].Speed > speed * 1.2f, "A on a group changes the motion of all of it without recording");
+        yield return Press(Trigger);
+        yield return new WaitForSeconds(1.2f);
+
+        // Drag one: the whole group comes along. A on the way leaves a group of copies.
+        int before = FindObjectsByType<StrokeInfo>(FindObjectsSortMode.None).Length;
+        Vector3 at = PointOn(strokes[0]), far = PointOn(strokes[2]);
+        drawing.GripDown(at, Quaternion.identity);
+        drawing.GripMove(at + new Vector3(0f, 0.4f, 0f), Quaternion.identity);
+        drawing.LeaveCopy();
+        drawing.GripUp();
+        yield return null;
+        Check((PointOn(strokes[2]) - far - new Vector3(0f, 0.4f, 0f)).magnitude < 0.002f && drawing.PickedCount == 0,
+              "dragging one stroke of a group moves the group");
+        var all = FindObjectsByType<StrokeInfo>(FindObjectsSortMode.None);
+        var copies = new System.Collections.Generic.List<StrokeInfo>();
+        foreach (var info in all) if (info.name.StartsWith("Stroke (loaded")) copies.Add(info);
+        Check(all.Length == before + 3 && copies.Count >= 3, "the copies are three new strokes");
+        if (copies.Count >= 3)
+        {
+            int id = copies[copies.Count - 1].group;
+            Check(id != 0 && id != Group(strokes[0]) && copies.FindAll(c => c.group == id).Count == 3, "the copies form their own group");
+        }
+        drawing.UndoLast();
+        drawing.UndoLast();
+        yield return null;
+        Check((PointOn(strokes[2]) - far).magnitude < 0.002f && FindObjectsByType<StrokeInfo>(FindObjectsSortMode.None).Length == before,
+              "B twice puts the group back and removes the copies");
         foreach (var s in strokes) Destroy(s);
+        yield return null;
     }
 
     // One moving stroke can be changed without recording again, and B undoes that change.
@@ -266,8 +305,8 @@ public class GestureRecorderSelfTest : MonoBehaviour
         pb.Init(Flick(), StrokeMotionMode.Rope, 1.5f);
         Vector3 tipBefore = pb.MotionAt(StrokeMotionMode.Rope, 1f, 0.4f);
 
-        drawing.SelectNear(stroke.transform.TransformPoint(stroke.GetComponent<StrokeInfo>().centerline[10]));
-        yield return null;
+        Squeeze(PointOn(stroke));
+        drawing.AnimatePicked();
         yield return WaitTitle("Style: Rope");              // straight to the style screen, nothing re-recorded
         Check(stroke.GetComponent<GesturePlayback>() == pb && (pb.MotionAt(StrokeMotionMode.Rope, 1f, 0.4f) - tipBefore).magnitude < 1e-4f,
               "selecting one moving stroke reopens it with the same movement");
@@ -293,9 +332,9 @@ public class GestureRecorderSelfTest : MonoBehaviour
         // A group of still strokes: undo makes them still again.
         var a = StrokeFactory.Build("SelfTestUndoA", mat, 40, 0.2f, 0.01f, null, new Vector3(0.5f, 2.8f, 1.5f));
         var b = StrokeFactory.Build("SelfTestUndoB", mat, 40, 0.2f, 0.01f, null, new Vector3(0.8f, 2.8f, 1.5f));
-        drawing.SelectNear(a.transform.TransformPoint(a.GetComponent<StrokeInfo>().centerline[10]));
-        drawing.SelectNear(b.transform.TransformPoint(b.GetComponent<StrokeInfo>().centerline[10]));
-        yield return null;
+        Squeeze(PointOn(a));
+        Squeeze(PointOn(b));
+        drawing.AnimatePicked();
         yield return WaitTitle("Hold the trigger and move");
         yield return HoldTrigger(0.8f);
         yield return WaitTitle("Style:");
@@ -336,9 +375,18 @@ public class GestureRecorderSelfTest : MonoBehaviour
         var a = drawing.Strokes[0];
         var b = drawing.Strokes[1];
 
-        // Pick the moving stroke and delete it.
-        drawing.SelectNear(middle(a));
+        // Pick and press B.
+        Squeeze(middle(a));
+        drawing.DeletePicked();
         yield return null;
+        Check(!a.activeSelf && drawing.Strokes.Count == 1 && drawing.PickedCount == 0, "B deletes what is picked");
+        drawing.UndoLast();
+        yield return null;
+        Check(a.activeSelf && drawing.Strokes.Count == 2, "and B again brings it back");
+
+        // From the motion screen of the moving stroke.
+        Squeeze(middle(a));
+        drawing.AnimatePicked();
         yield return WaitTitle("Style: Rope");
         yield return Press(B);
         yield return new WaitForSeconds(1.2f);
@@ -348,9 +396,9 @@ public class GestureRecorderSelfTest : MonoBehaviour
         Check(a != null && a.activeSelf && drawing.Strokes.Count == 2 && drawing.Strokes[0] == a && a.GetComponent<GesturePlayback>() != null,
               "B brings the deleted stroke back, still moving");
 
-        // Pick the still stroke and delete it from the record screen.
-        drawing.SelectNear(middle(b));
-        yield return null;
+        // From the record screen of the still stroke.
+        Squeeze(middle(b));
+        drawing.AnimatePicked();
         yield return WaitTitle("Hold the trigger and move");
         yield return Press(B);
         yield return new WaitForSeconds(1.2f);
@@ -429,13 +477,12 @@ public class GestureRecorderSelfTest : MonoBehaviour
 
         Vector3 hand = at, shift = new Vector3(0.3f, 0.1f, 0f);
         Quaternion turn = Quaternion.Euler(0f, 0f, 90f);
-        drawing.SelectNear(at);
-        drawing.BeginMove(hand, Quaternion.identity);
-        drawing.MoveTo(hand + shift, turn);
-        drawing.EndMove();
+        drawing.GripDown(hand, Quaternion.identity);
+        drawing.GripMove(hand + shift, turn);
+        drawing.GripUp();
         yield return null;
         yield return null;
-        Check(!recorder.IsRecording && drawing.SelectedCount == 0, "after moving, letting go of grip does not start a recording");
+        Check(!recorder.IsRecording && drawing.PickedCount == 0, "dragging picks nothing and starts nothing");
         Check((middle(stroke) - (at + shift)).magnitude < 0.002f, "the held point moves with the hand");
         Check((tip(stroke) - turn * motion).magnitude < 0.001f, "the movement turns with the stroke");
         Check((pb.RawPositions[40] - pb.RawPositions[0] - turn * path0).magnitude < 0.001f, "the recorded path turns with it");
@@ -450,12 +497,11 @@ public class GestureRecorderSelfTest : MonoBehaviour
         Check((middle(stroke) - at).magnitude < 0.001f && (tip(stroke) - motion).magnitude < 0.001f, "B puts it back, movement and all");
 
         // Leave a copy on the way.
-        drawing.SelectNear(at);
-        drawing.BeginMove(hand, Quaternion.identity);
-        drawing.MoveTo(hand + new Vector3(0.4f, 0f, 0f), Quaternion.identity);
+        drawing.GripDown(hand, Quaternion.identity);
+        drawing.GripMove(hand + new Vector3(0.4f, 0f, 0f), Quaternion.identity);
         drawing.LeaveCopy();
-        drawing.MoveTo(hand + new Vector3(0.8f, 0f, 0f), Quaternion.identity);
-        drawing.EndMove();
+        drawing.GripMove(hand + new Vector3(0.8f, 0f, 0f), Quaternion.identity);
+        drawing.GripUp();
         yield return null;
         yield return null;
         Check(drawing.Strokes.Count == 2, "A leaves a copy while moving (" + drawing.Strokes.Count + " strokes)");
@@ -476,17 +522,75 @@ public class GestureRecorderSelfTest : MonoBehaviour
             Check(drawing.Strokes.Count == 1 && copy == null, "B again removes the copy");
         }
 
-        // A tap on the trigger moves nothing, and letting go of grip still opens the stroke.
-        drawing.SelectNear(at);
-        drawing.BeginMove(hand, Quaternion.identity);
-        drawing.MoveTo(hand + new Vector3(0.003f, 0f, 0f), Quaternion.identity);
-        drawing.EndMove();
+        // A squeeze with a little hand shake picks and moves nothing.
+        drawing.GripDown(hand, Quaternion.identity);
+        drawing.GripMove(hand + new Vector3(0.008f, 0f, 0f), Quaternion.Euler(0f, 5f, 0f));
+        drawing.GripUp();
         yield return null;
+        Check((middle(stroke) - at).magnitude < 0.001f && drawing.PickedCount == 1, "a squeeze with a shaky hand picks without moving");
+        drawing.AnimatePicked();
         yield return WaitTitle("Style: Rope");
-        Check((middle(stroke) - at).magnitude < 0.001f, "a trigger tap moves nothing");
         yield return Press(Trigger);
         yield return new WaitForSeconds(1.2f);
         drawing.DeleteAll();
+        yield return null;
+    }
+
+    // The tutorial waits for each thing to be done, in order.
+    IEnumerator CheckTutorial(Material mat)
+    {
+        var guide = AppGuide.Instance;
+        var drawing = Drawing;
+        guide.ShowHelp();
+        Check(guide.Blocking && Title.Contains("Controls"), "the help card lists the controls");
+        guide.Choose(false);                               // B on the help card = tutorial
+        yield return null;
+        Check(guide.TutorialRunning && guide.TutorialStep == 0 && GuidePanel.Instance.CoachText.Contains("1 / " + AppGuide.TaskCount),
+              "the tutorial starts at its first task");
+
+        var a = StrokeFactory.Build("SelfTestLearnA", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 5.6f, 1.5f));
+        recorder.StartRecording(a);
+        yield return new WaitForSeconds(0.3f);
+        Check(guide.TutorialStep == 1, "drawing moves on (step " + guide.TutorialStep + ")");
+        yield return HoldTrigger(0.8f);
+        yield return WaitTitle("Style:");
+        yield return null;
+        Check(guide.TutorialStep == 2, "performing moves on (step " + guide.TutorialStep + ")");
+        yield return Press(Trigger);
+        yield return new WaitForSeconds(1.2f);
+        Check(guide.TutorialStep == 3, "keeping moves on (step " + guide.TutorialStep + ")");
+        var b = StrokeFactory.Build("SelfTestLearnB", mat, 60, 0.3f, 0.01f, null, new Vector3(0.6f, 5.6f, 1.5f));
+        recorder.StartRecording(b);
+        yield return WaitTitle("Hold the trigger and move");
+        yield return Press(Grip);
+        yield return new WaitForSeconds(1.2f);
+        Check(guide.TutorialStep == 4, "a still stroke moves on (step " + guide.TutorialStep + ")");
+        Squeeze(PointOn(a));
+        Squeeze(PointOn(b));
+        yield return null;
+        yield return null;
+        Check(guide.TutorialStep == 5, "picking two moves on (step " + guide.TutorialStep + ")");
+        drawing.AnimatePicked();
+        yield return WaitTitle("Hold the trigger and move");
+        yield return HoldTrigger(0.8f);
+        yield return WaitTitle("Style:");
+        yield return Press(Trigger);
+        yield return new WaitForSeconds(1.2f);
+        Check(guide.TutorialStep == 6, "animating them together moves on (step " + guide.TutorialStep + ")");
+        Vector3 at = PointOn(a);
+        drawing.GripDown(at, Quaternion.identity);
+        drawing.GripMove(at + new Vector3(0f, 0.2f, 0f), Quaternion.identity);
+        drawing.GripUp();
+        yield return null;
+        Check(guide.TutorialStep == 7, "dragging moves on (step " + guide.TutorialStep + ")");
+        drawing.UndoLast();
+        yield return null;
+        yield return null;
+        Check(GuidePanel.Instance.CoachText.Contains("That is everything"), "undo finishes the tutorial");
+        guide.StopTutorial();
+        Check(GuidePanel.Instance.CoachText.Length == 0, "the tutorial card goes away");
+        Destroy(a);
+        Destroy(b);
         yield return null;
     }
 
@@ -877,6 +981,19 @@ public class GestureRecorderSelfTest : MonoBehaviour
 
         var mat = StrokeFactory.ResolveMaterial(material);
 
+        yield return null;
+        var guide = AppGuide.Instance;
+        Check(guide != null, "the app has its guide");
+        if (guide != null)
+        {
+            guide.ShowWelcome();
+            Drawing.RefreshGuide();
+            Check(guide.Blocking && Title.Contains("Living Strokes"), "a welcome card shows first and stays until answered");
+            CheckShortText("welcome card");
+            guide.Close();
+            Check(!guide.Blocking && !Title.Contains("Living Strokes"), "closing the card goes to drawing");
+        }
+
         // A new stroke follows through without touching anything. The rest of the test uses plain Rope.
         float lag0 = recorder.feelLag, swing0 = recorder.feelSwing, settle0 = recorder.feelSettle, stretch0 = recorder.feelStretch;
         var fresh = StrokeFactory.Build("SelfTestDefault", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 2f, 1.5f));
@@ -939,23 +1056,21 @@ public class GestureRecorderSelfTest : MonoBehaviour
             Check(atAnchor < 0.002f, "the anchored end stays still (" + atAnchor.ToString("0.000") + " m)");
         }
 
-        // More menu: dials change the stroke live and stay for the next strokes.
+        // More menu: bounce changes the stroke live and stays for the next strokes.
         yield return Press(A);
         yield return WaitTitle("More: Style");
         yield return Press(Down);
-        yield return WaitTitle("More: Lag");
-        yield return Press(Right);                         // Lag 0.05
-        yield return Press(Down);                          // pick Swing
-        yield return WaitTitle("More: Swing");
-        yield return Press(Right);
-        yield return Press(Right);                         // Swing 0.2
+        yield return WaitTitle("More: Bounce");
+        Check(GuidePanel.Instance.CurrentBody.Contains("Bounce: Off"), "bounce starts at what the stroke has");
+        yield return Press(Right);                         // Soft
+        yield return Press(Right);                         // Medium
         if (pb != null)
-            Check(pb.HasFollow && Mathf.Abs(pb.Lag - 0.05f) < 0.001f && Mathf.Abs(pb.Swing - 0.2f) < 0.001f,
-                  "the Feel dials change the stroke live (lag " + pb.Lag.ToString("0.00") + ", swing " + pb.Swing.ToString("0.0") + ")");
+            Check(pb.HasFollow && Mathf.Abs(pb.Lag - 0.1f) < 0.001f && Mathf.Abs(pb.Swing - 0.6f) < 0.001f,
+                  "bounce changes the stroke live (lag " + pb.Lag.ToString("0.00") + ", swing " + pb.Swing.ToString("0.0") + ")");
         CheckShortText("More menu");
         yield return Press(Grip);                          // back
         yield return WaitTitle("Style: Rope");
-        Check(Mathf.Abs(recorder.feelLag - 0.05f) < 0.001f && Mathf.Abs(recorder.feelSwing - 0.2f) < 0.001f, "the dials are kept for the next strokes");
+        Check(recorder.Bounce == 2, "bounce is kept for the next strokes");
         recorder.feelLag = recorder.feelSwing = recorder.feelSettle = 0f;   // the rest of the test uses plain Rope
         if (pb != null) pb.SetFollow(0f, 0f, 0f);
 
@@ -1064,6 +1179,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return Press(Trigger);
         yield return new WaitForSeconds(1.2f);
         Destroy(back);
+        yield return CheckPickingMovingStroke(mat);
         yield return CheckGroup(mat);
         yield return CheckEditAndUndo(mat);
         yield return CheckExport(mat);
@@ -1072,6 +1188,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return CheckSaveLoad(mat);
         yield return CheckDeleteAndRecover(mat);
         yield return CheckMoveAndCopy(mat);
+        yield return CheckTutorial(mat);
         CheckBending(mat);
         yield return CheckGlitches(stroke, circle);
 

@@ -363,7 +363,7 @@ Shader "Custom/LivingStroke_GPU"
                 float3 v = normalize(_WorldSpaceCameraPos.xyz - IN.positionWS);
                 float rim = 1.0 - saturate(abs(dot(n, v)));
                 // Brightest just outside the stroke, fading to nothing at the shell's own edge: a halo, not an outline.
-                float strength = 4.0 * rim * (1.0 - rim) * (0.45 + 0.55 * saturate(IN.glow));
+                float strength = 2.2 * rim * (1.0 - rim) * (0.4 + 0.6 * saturate(IN.glow));
                 half3 c = lerp(StrokeColor(IN.uv.x).rgb, half3(1, 1, 1), 0.3 * saturate(IN.glow)) * strength;
                 return half4(c, 0);
             }

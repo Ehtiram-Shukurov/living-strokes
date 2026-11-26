@@ -3,27 +3,27 @@ using UnityEngine;
 using UnityEngine.XR;
 
 // Drawing with the right controller.
-// Trigger = draw (press harder = thicker). Thumbstick left/right = color, up/down = brush size. B = undo last stroke.
+// Trigger = draw (press harder = thicker). Thumbstick left/right = color, up/down = brush size. B = undo.
+// Grip on a stroke: a squeeze picks it (or lets it go), holding and moving drags it. With strokes picked:
+// A = give them movement, B = delete, Trigger = done.
 // Strokes are round, smoothed, tapered tubes (StrokeMeshBuilder).
 public class VRDrawing : MonoBehaviour
 {
     public Transform brushTransform;
     public Material paintMaterial;
-    public Color brushColor = new Color(1f, 0.5f, 0f, 1f);
+    public Color brushColor = new Color(0.96f, 0.70f, 0.36f, 1f);
     [Tooltip("Half the brush width in meters at full trigger press.")]
     public float brushWidth = 0.01f;
 
     [Header("Brush")]
-    [Tooltip("Thumbstick left/right cycles through these colors. The first one should match the starting brush color.")]
-    public Color[] palette =
+    [Tooltip("Thumbstick left/right cycles through these colors. Drawing starts with the first one.")]
+    public Color[] colors =
     {
-        new Color(1f, 0.5f, 0f, 1f),     // orange
-        new Color(0f, 0.85f, 1f, 1f),    // cyan
-        new Color(1f, 0.2f, 0.7f, 1f),   // magenta
-        new Color(0.55f, 1f, 0.2f, 1f),  // lime
-        new Color(1f, 0.9f, 0.1f, 1f),   // yellow
-        new Color(0.6f, 0.4f, 1f, 1f),   // violet
-        new Color(1f, 1f, 1f, 1f),       // white
+        new Color(0.96f, 0.70f, 0.36f, 1f),   // amber
+        new Color(0.94f, 0.47f, 0.42f, 1f),   // coral
+        new Color(0.17f, 0.77f, 0.71f, 1f),   // teal
+        new Color(0.47f, 0.64f, 0.95f, 1f),   // blue
+        new Color(0.93f, 0.94f, 0.96f, 1f),   // white
     };
     public float minBrushWidth = 0.003f;
     public float maxBrushWidth = 0.03f;
@@ -46,6 +46,7 @@ public class VRDrawing : MonoBehaviour
 
     InputDevice rightController;
     GestureRecorder recorder;
+    AppGuide guide;
 
     GameObject currentStrokeObj;
     Mesh currentMesh;
@@ -71,8 +72,13 @@ public class VRDrawing : MonoBehaviour
         rightController = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
         recorder = GetComponent<GestureRecorder>();
         SceneStore.KeepAutosave();
+        if (colors != null && colors.Length > 0) brushColor = colors[0];
         if (recorder == null || recorder.useGuidePanel)
+        {
             GuidePanel.Create();
+            guide = gameObject.AddComponent<AppGuide>();
+            guide.Setup(this, recorder);
+        }
         RefreshGuide();
     }
 
@@ -87,10 +93,10 @@ public class VRDrawing : MonoBehaviour
         rightController.TryGetFeatureValue(CommonUsages.primary2DAxis, out Vector2 stick);
 
         bool busy = recorder != null && recorder.IsRecording;
+        bool card = guide != null && guide.Blocking;   // welcome or help is up: the controller does nothing else
 
-        UpdateLightSwitch();
-        UpdateSaveLoad(busy);
-        UpdateControllerMessage(busy);
+        UpdateSaveLoad(busy || card || (guide != null && guide.TutorialRunning));
+        UpdateControllerMessage(busy || card);
 
         if (isMenuOpen != prevMenu)
         {
@@ -101,45 +107,236 @@ public class VRDrawing : MonoBehaviour
         rightController.TryGetFeatureValue(CommonUsages.gripButton, out bool grip);
         rightController.TryGetFeatureValue(CommonUsages.primaryButton, out bool a);
 
-        // A trigger press that was used to move strokes must not turn into a new stroke when grip is let go.
+        // A trigger press that did something else (dropped a selection) must not turn into a new stroke.
         if (!triggerPressed) triggerUsed = false;
-        else if (grip && !isDrawing) triggerUsed = true;
 
-        if (triggerPressed && !isDrawing && !busy && !isMenuOpen && !grip && !triggerUsed && selected.Count == 0) StartStroke();
+        bool handOk = brushTransform != null && StrokeInfo.Finite(brushTransform.position);
+        bool free = !busy && !card && !isMenuOpen && !isDrawing && handOk;
+
+        // Grip: pick, drag, copy.
+        if (gripHeld && (!grip || !free))
+        {
+            gripHeld = false;
+            GripUp();
+        }
+        else if (free && grip)
+        {
+            if (!gripHeld)
+            {
+                gripHeld = true;
+                GripDown(brushTransform.position, brushTransform.rotation);
+            }
+            else
+            {
+                GripMove(brushTransform.position, brushTransform.rotation);
+                if (IsMoving && a && !prevA) LeaveCopy();
+            }
+        }
+        else if (free && picked.Count > 0)
+        {
+            if (a && !prevA) AnimatePicked();
+            else if (b && !prevB) DeletePicked();
+            else if (triggerPressed && !prevTrigger)
+            {
+                triggerUsed = true;
+                ClearSelection();
+                RefreshGuide();
+            }
+        }
+
+        if (triggerPressed && !isDrawing && !busy && !card && !isMenuOpen && !gripHeld && !triggerUsed && picked.Count == 0) StartStroke();
         else if (!triggerPressed && isDrawing) EndStroke();
 
-        if (grip && !isDrawing && !busy && !isMenuOpen && brushTransform != null && StrokeInfo.Finite(brushTransform.position))
-            HandleGrip(triggerPressed, a, brushTransform.position, brushTransform.rotation);
-        else if (selected.Count > 0 && !busy && !grip) EndSelection();
-
         if (isDrawing) UpdateStroke(triggerValue);
-        else if (!busy && !isMenuOpen && selected.Count == 0) HandleIdleControls(b, stick);
+        else if (!busy && !card && !isMenuOpen && !gripHeld && picked.Count == 0) HandleIdleControls(b, stick);
         else stickXArmed = false;
+
+        UpdateHover(free);
 
         prevB = b;
         prevA = a;
         prevTrigger = triggerPressed;
-        UpdateCursor(busy);
+        UpdateCursor(busy || card);
     }
 
-    // ---------- selecting several strokes (hold grip and touch them) ----------
+    // ---------- picking strokes ----------
 
-    public float selectRadius = 0.04f;
+    [Tooltip("How close the controller tip has to be to a stroke to grab it (meters).")]
+    public float pickRadius = 0.05f;
+    readonly List<GameObject> picked = new List<GameObject>();
+    public int PickedCount { get { picked.RemoveAll(s => s == null || !s.activeSelf); return picked.Count; } }
+    public int MovesMade { get; private set; }
+    public int UndosMade { get; private set; }
+    public bool IsPicked(GameObject stroke) { return picked.Contains(stroke); }
 
-    // Grip held: touch strokes to pick them; hold the trigger to move what is picked, A while moving leaves a copy.
-    void HandleGrip(bool trigger, bool a, Vector3 hand, Quaternion turn)
+    GameObject hover, gripTarget;
+    bool gripHeld;
+    Vector3 gripAt;
+    Quaternion gripTurn;
+
+    // The stroke under the controller: the nearest one within pickRadius, measured both where it is drawn right now
+    // (a moving stroke can be far from where it was drawn) and where it rests.
+    public GameObject FindStroke(Vector3 point)
+    {
+        GameObject best = null;
+        float bestDistance = pickRadius;
+        foreach (var info in FindObjectsByType<StrokeInfo>(FindObjectsSortMode.None))
+        {
+            float d = Distance(info, point, bestDistance);
+            if (d < bestDistance)
+            {
+                bestDistance = d;
+                best = info.gameObject;
+            }
+        }
+        return best;
+    }
+
+    static float Distance(StrokeInfo info, Vector3 point, float within)
+    {
+        var line = info.centerline;
+        if (line.Count == 0) return float.MaxValue;
+        var body = info.GetComponentInChildren<Renderer>();
+        if (body != null && body.bounds.SqrDistance(point) > within * within) return float.MaxValue;
+        var pb = info.GetComponent<GesturePlayback>();
+        var t = info.transform;
+        float best = float.MaxValue;
+        int step = Mathf.Max(1, line.Count / 60);
+        for (int i = 0; i < line.Count; i += step)
+        {
+            Vector3 rest = line[i];
+            best = Mathf.Min(best, (t.TransformPoint(rest) - point).magnitude);
+            if (pb != null && pb.CurrentMotion(i / Mathf.Max(line.Count - 1f, 1f), out Vector3 offset, out Quaternion turn))
+            {
+                Vector3 now = pb.Pivot + turn * (rest - pb.Pivot) + offset;
+                best = Mathf.Min(best, (t.TransformPoint(now) - point).magnitude);
+            }
+        }
+        return best;
+    }
+
+    // The stroke and everything animated together with it.
+    public static List<GameObject> GroupOf(GameObject stroke)
+    {
+        var list = new List<GameObject> { stroke };
+        var info = stroke.GetComponent<StrokeInfo>();
+        if (info == null || info.group == 0) return list;
+        foreach (var other in FindObjectsByType<StrokeInfo>(FindObjectsSortMode.None))
+            if (other.group == info.group && other.gameObject != stroke) list.Add(other.gameObject);
+        return list;
+    }
+
+    // Picks the stroke and its group. Squeezing a picked stroke again lets go of just that one.
+    public void TogglePick(GameObject stroke)
+    {
+        if (stroke == null) return;
+        if (picked.Contains(stroke))
+        {
+            picked.Remove(stroke);
+            SetHighlight(stroke, 0f);
+            Sfx.Drop();
+        }
+        else
+        {
+            foreach (var s in GroupOf(stroke))
+                if (!picked.Contains(s))
+                {
+                    picked.Add(s);
+                    SetHighlight(s, 1f);
+                }
+            Sfx.Pick();
+        }
+        rightController.SendHapticImpulse(0, 0.3f, 0.04f);
+        RefreshGuide();
+    }
+
+    public void ClearSelection()
+    {
+        foreach (var s in picked) if (s != null) SetHighlight(s, 0f);
+        picked.Clear();
+    }
+
+    static void SetHighlight(GameObject stroke, float amount)
+    {
+        foreach (var r in stroke.GetComponentsInChildren<MeshRenderer>())
+            r.material.SetFloat("_Highlight", amount);
+    }
+
+    // The stroke you would grab lights up a little, so there is no guessing.
+    void UpdateHover(bool free)
+    {
+        if (Time.frameCount % 4 != 0) return;   // often enough to feel immediate
+        GameObject now = free && !IsMoving ? FindStroke(brushTransform.position) : null;
+        if (now == hover) return;
+        if (hover != null && !picked.Contains(hover)) SetHighlight(hover, 0f);
+        hover = now;
+        if (hover != null && !picked.Contains(hover))
+        {
+            SetHighlight(hover, 0.5f);
+            rightController.SendHapticImpulse(0, 0.1f, 0.02f);
+        }
+    }
+
+    public void AnimatePicked()
+    {
+        if (PickedCount == 0 || recorder == null || recorder.IsRecording) return;
+        recorder.StartGroup(new List<GameObject>(picked));
+    }
+
+    public void DeletePicked()
+    {
+        if (PickedCount == 0) return;
+        var list = new List<GameObject>(picked);
+        ClearSelection();
+        DeleteStrokes(list, null);
+        Sfx.Remove();
+    }
+
+    void ShowPicked()
+    {
+        if (GuidePanel.Instance == null) return;
+        bool moveAlready = true;
+        foreach (var s in picked) moveAlready &= s.GetComponent<GesturePlayback>() != null;
+        GuidePanel.Instance.Show("PICKED", picked.Count == 1 ? "1 stroke picked" : picked.Count + " strokes picked",
+            "Squeeze more strokes to add them.\nHold grip on one and move to drag.",
+            new GuideHint("A", moveAlready ? "Change motion" : "Animate", true), GuideHint.B("Delete"),
+            new GuideHint("TRIGGER", "Done"));
+    }
+
+    // ---------- grip: squeeze = pick, hold and move = drag ----------
+
+    public void GripDown(Vector3 hand, Quaternion turn)
+    {
+        gripTarget = FindStroke(hand);
+        gripAt = hand;
+        gripTurn = turn;
+        if (gripTarget == null && PickedCount > 0)
+        {
+            ClearSelection();       // a squeeze in empty air lets go of everything
+            RefreshGuide();
+        }
+    }
+
+    public void GripMove(Vector3 hand, Quaternion turn)
     {
         if (!IsMoving)
         {
-            if (!grabbed) SelectNear(hand);   // once moved, copies under the hand must not join the selection
-            if (trigger && !prevTrigger && selected.Count > 0) BeginMove(hand, turn);
+            if (gripTarget == null) return;
+            if (Vector3.Distance(hand, gripAt) < 0.025f && Quaternion.Angle(turn, gripTurn) < 15f) return;
+            BeginMove(picked.Contains(gripTarget) ? new List<GameObject>(picked) : GroupOf(gripTarget), gripAt, gripTurn);
         }
-        else if (!trigger) EndMove();
-        else
+        MoveTo(hand, turn);
+    }
+
+    public void GripUp()
+    {
+        if (IsMoving)
         {
-            MoveTo(hand, turn);
-            if (a && !prevA) LeaveCopy();
+            EndMove();
+            RefreshGuide();
         }
+        else if (gripTarget != null) TogglePick(gripTarget);
+        gripTarget = null;
     }
 
     // ---------- moving and copying ----------
@@ -149,9 +346,7 @@ public class VRDrawing : MonoBehaviour
     List<Pose> moving;       // where each stroke being moved was, and its recorded path still is
     List<Pose> moveStart;    // where they were when the trigger went down, for undo
     Vector3 handStart, handBase, handNow;
-    Quaternion turnStart, turnBase, turnNow;
-    bool moveCounts;         // moved far enough, or a copy was left
-    bool grabbed;            // something was moved since grip went down: letting go does not start a recording
+    Quaternion turnBase, turnNow;
 
     public bool IsMoving { get { return moving != null; } }
 
@@ -163,17 +358,16 @@ public class VRDrawing : MonoBehaviour
         return poses;
     }
 
-    public void BeginMove(Vector3 hand, Quaternion turn)
+    void BeginMove(List<GameObject> list, Vector3 hand, Quaternion turn)
     {
-        if (IsMoving || selected.Count == 0) return;
-        moving = Poses(selected);
-        moveStart = Poses(selected);
+        if (IsMoving || list.Count == 0) return;
+        moving = Poses(list);
+        moveStart = Poses(list);
         handStart = handBase = handNow = hand;
-        turnStart = turnBase = turnNow = turn;
-        moveCounts = false;
+        turnBase = turnNow = turn;
         rightController.SendHapticImpulse(0, 0.3f, 0.04f);
         if (GuidePanel.Instance != null)
-            GuidePanel.Instance.Show("MOVE", "Moving", "Let go of the trigger to drop.", GuideHint.Trigger("Hold"), GuideHint.A("Leave a copy"));
+            GuidePanel.Instance.Show("MOVE", "Moving", "Let go of grip to drop it.", GuideHint.Grip("Hold"), GuideHint.A("Leave a copy"));
     }
 
     // The strokes follow the hand as if held: they shift with it and turn around it.
@@ -186,7 +380,6 @@ public class VRDrawing : MonoBehaviour
         foreach (var p in moving)
             if (p.stroke != null)
                 p.stroke.transform.SetPositionAndRotation(hand + delta * (p.position - handBase), delta * p.rotation);
-        if (Vector3.Distance(hand, handStart) > 0.01f || Quaternion.Angle(turn, turnStart) > 5f) moveCounts = true;
     }
 
     // Brings the recorded paths up to where the strokes are now.
@@ -211,6 +404,7 @@ public class VRDrawing : MonoBehaviour
         if (!IsMoving) return;
         Commit();
         var made = new List<GameObject>();
+        var groups = new Dictionary<int, int>();   // copies of one group form their own group
         float behind = Vector3.Distance(handNow, handStart) * (recorder != null ? recorder.sameMovementLag : 0.5f);
         foreach (var p in moving)
         {
@@ -220,6 +414,13 @@ public class VRDrawing : MonoBehaviour
             var source = p.stroke.GetComponent<GesturePlayback>();
             var pb = copy.GetComponent<GesturePlayback>();
             if (source != null && pb != null) pb.FollowClock(source.PlaybackPhase, source.Speed, behind);
+            var from = p.stroke.GetComponent<StrokeInfo>();
+            var to = copy.GetComponent<StrokeInfo>();
+            if (from != null && to != null && from.group != 0)
+            {
+                if (!groups.ContainsKey(from.group)) groups[from.group] = StrokeInfo.NewGroup();
+                to.group = groups[from.group];
+            }
             made.Add(copy);
         }
         if (made.Count == 0) return;
@@ -227,7 +428,7 @@ public class VRDrawing : MonoBehaviour
         strokes.AddRange(made);
         strokeCount += made.Count;
         AddChange(new Change { created = made });
-        moveCounts = true;
+        Sfx.Pick();
         rightController.SendHapticImpulse(0, 0.5f, 0.05f);
         Toast(made.Count == 1 ? "Left a copy" : "Left " + made.Count + " copies");
     }
@@ -235,18 +436,11 @@ public class VRDrawing : MonoBehaviour
     public void EndMove()
     {
         if (!IsMoving) return;
-        if (moveCounts)
-        {
-            Commit();
-            Prune();
-            AddChange(new Change { poses = moveStart });
-            grabbed = true;
-        }
-        else
-        {
-            foreach (var p in moving)   // a trigger tap: nothing moves
-                if (p.stroke != null) p.stroke.transform.SetPositionAndRotation(p.position, p.rotation);
-        }
+        Commit();
+        Prune();
+        AddChange(new Change { poses = moveStart });
+        MovesMade++;
+        Sfx.Drop();
         moving = null;
         moveStart = null;
     }
@@ -258,76 +452,6 @@ public class VRDrawing : MonoBehaviour
         var pb = pose.stroke.GetComponent<GesturePlayback>();
         if (pb != null) pb.Relocate(t.position, pose.position, pose.rotation * Quaternion.Inverse(t.rotation));
         t.SetPositionAndRotation(pose.position, pose.rotation);
-    }
-    readonly List<GameObject> selected = new List<GameObject>();
-    public int SelectedCount { get { return selected.Count; } }
-
-    // Adds every stroke whose line passes within selectRadius of the point. Returns how many are selected.
-    public int SelectNear(Vector3 point)
-    {
-        int before = selected.Count;
-        foreach (var info in FindObjectsByType<StrokeInfo>(FindObjectsSortMode.None))
-        {
-            if (selected.Contains(info.gameObject)) continue;
-            Vector3 local = info.transform.InverseTransformPoint(point);
-            float r = selectRadius / Mathf.Max(info.transform.lossyScale.x, 1e-4f);
-            foreach (var p in info.centerline)
-                if ((p - local).sqrMagnitude < r * r)
-                {
-                    selected.Add(info.gameObject);
-                    SetHighlight(info.gameObject, true);
-                    break;
-                }
-        }
-        if (selected.Count != before)
-        {
-            rightController.SendHapticImpulse(0, 0.25f, 0.03f);
-            if (GuidePanel.Instance != null)
-                GuidePanel.Instance.Show("PICKED", selected.Count + (selected.Count == 1 ? " stroke selected" : " strokes selected"),
-                    "Touch more, or hold the trigger to move.\nLet go of grip to animate.", GuideHint.Grip("Hold and touch"), GuideHint.Trigger("Hold to move"));
-        }
-        return selected.Count;
-    }
-
-    // Grip released: the selected strokes get one movement together.
-    public void EndSelection()
-    {
-        EndMove();
-        if (grabbed)
-        {
-            ClearSelection();
-            RefreshGuide();
-            return;
-        }
-        var list = new List<GameObject>(selected);
-        if (recorder != null && list.Count > 0) recorder.StartGroup(list);
-        else ClearSelection();
-    }
-
-    public void ClearSelection()
-    {
-        foreach (var s in selected) if (s != null) SetHighlight(s, false);
-        selected.Clear();
-        grabbed = false;
-    }
-
-    static void SetHighlight(GameObject stroke, bool on)
-    {
-        foreach (var r in stroke.GetComponentsInChildren<MeshRenderer>())
-            r.material.SetFloat("_Highlight", on ? 1f : 0f);
-    }
-
-    // Right thumbstick click switches the travelling light. Ignored with the left one (both start the benchmark).
-    void UpdateLightSwitch()
-    {
-        rightController.TryGetFeatureValue(CommonUsages.primary2DAxisClick, out bool click);
-        InputDevices.GetDeviceAtXRNode(XRNode.LeftHand).TryGetFeatureValue(CommonUsages.primary2DAxisClick, out bool left);
-        if (click && !prevStickClick && !left && recorder != null)
-        {
-            recorder.SetLight(!recorder.travellingLight);
-            Toast(recorder.travellingLight ? "Travelling light on" : "Travelling light off");
-        }
-        prevStickClick = click;
     }
 
     // ---------- controller missing ----------
@@ -384,9 +508,9 @@ public class VRDrawing : MonoBehaviour
 
     void StepColor(int dir)
     {
-        if (palette == null || palette.Length == 0) return;
-        paletteIndex = (paletteIndex + dir + palette.Length) % palette.Length;
-        brushColor = palette[paletteIndex];
+        if (colors == null || colors.Length == 0) return;
+        paletteIndex = (paletteIndex + dir + colors.Length) % colors.Length;
+        brushColor = colors[paletteIndex];
         rightController.SendHapticImpulse(0, 0.2f, 0.04f);
         RefreshGuide();
     }
@@ -470,6 +594,7 @@ public class VRDrawing : MonoBehaviour
         {
             var change = changes[top];
             changes.RemoveAt(top);
+            UndosMade++;
             if (change.created != null)
             {
                 foreach (var s in change.created)
@@ -506,6 +631,7 @@ public class VRDrawing : MonoBehaviour
         }
         if (canRestore && strokes.TrueForAll(fromReplace.Contains))
         {
+            UndosMade++;
             RestoreReplaced();
             return;
         }
@@ -518,6 +644,8 @@ public class VRDrawing : MonoBehaviour
         strokes.RemoveAt(strokes.Count - 1);
         Destroy(last);
         drawn--;
+        UndosMade++;
+        Sfx.Remove();
         rightController.SendHapticImpulse(0, 0.5f, 0.08f);
         Toast("Undid last stroke");
         RefreshGuide();
@@ -545,13 +673,15 @@ public class VRDrawing : MonoBehaviour
         RefreshGuide();
     }
 
-    // Shows the idle screen (color, size, stroke count, what the buttons do).
+    // Shows the screen that fits now: strokes picked, or ready to draw.
     public void RefreshGuide()
     {
         if (recorder != null && !recorder.useGuidePanel) return;
+        if (guide != null && guide.Blocking) return;
         var g = GuidePanel.Create();
         Prune();
-        g.ShowIdle(brushColor, brushWidth, strokes.Count, isMenuOpen);
+        if (PickedCount > 0) ShowPicked();
+        else g.ShowReady(colors, paletteIndex, brushWidth, strokes.Count, isMenuOpen);
     }
 
     void Toast(string message)
@@ -661,12 +791,12 @@ public class VRDrawing : MonoBehaviour
     bool prevX, prevY;
     float loadAskedAt = -10f;
 
-    void UpdateSaveLoad(bool busy)
+    void UpdateSaveLoad(bool blocked)
     {
         var left = InputDevices.GetDeviceAtXRNode(XRNode.LeftHand);
         left.TryGetFeatureValue(CommonUsages.primaryButton, out bool x);
         left.TryGetFeatureValue(CommonUsages.secondaryButton, out bool y);
-        if (!busy && !isDrawing && !IsMoving)
+        if (!blocked && !isDrawing && !IsMoving)
         {
             if (x && !prevX) SaveScene();
             if (y && !prevY)
@@ -689,6 +819,7 @@ public class VRDrawing : MonoBehaviour
         path = path ?? SceneStore.NewPath();
         int n = SceneStore.Save(strokes, artworkParent, path);
         Toast("Saved " + n + (n == 1 ? " stroke" : " strokes"));
+        Sfx.Keep();
         return path;
     }
 

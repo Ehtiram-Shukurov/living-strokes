@@ -6,6 +6,7 @@ public class MotionState
 {
     public GameObject stroke;
     bool animated, anchorAtStart;
+    int group;
     StrokeMotionMode mode;
     float duration, speed, phase, takenAt, lag, swing, settle, stretch, amount;
     List<Vector3> path;
@@ -14,6 +15,8 @@ public class MotionState
     public static MotionState Capture(GameObject stroke)
     {
         var s = new MotionState { stroke = stroke };
+        var info = stroke.GetComponent<StrokeInfo>();
+        if (info != null) s.group = info.group;
         var pb = stroke.GetComponent<GesturePlayback>();
         if (pb == null || pb.RawPositions == null) return s;
         s.animated = true;
@@ -32,6 +35,8 @@ public class MotionState
     public void Restore()
     {
         if (stroke == null) return;
+        var info = stroke.GetComponent<StrokeInfo>();
+        if (info != null) info.group = group;
         var pb = stroke.GetComponent<GesturePlayback>();
         if (!animated)
         {

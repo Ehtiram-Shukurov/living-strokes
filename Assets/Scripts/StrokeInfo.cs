@@ -8,8 +8,11 @@ public class StrokeInfo : MonoBehaviour
     public List<Vector3> centerline = new List<Vector3>();
     public float length;
     public bool closed;
+    public int group;                                   // strokes animated together share a number; 0 = on its own
     public List<float> widths = new List<float>();      // half width per centerline point (for saving)
     public List<Vector3> ups = new List<Vector3>();     // brush up direction per point (for saving)
+
+    public static int NewGroup() { return Random.Range(1, int.MaxValue); }
 
     public Vector3 Center
     {

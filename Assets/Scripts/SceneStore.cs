@@ -24,6 +24,7 @@ public static class SceneStore
         public List<float> widths = new List<float>();
         public List<Vector3> ups = new List<Vector3>();
         public bool closed;
+        public int group;
         public Color color, colorEnd;
         public float gradient, shell, lighting;
 
@@ -107,6 +108,7 @@ public static class SceneStore
                 widths = new List<float>(info.widths),
                 ups = new List<Vector3>(info.ups),
                 closed = info.closed,
+                group = info.group,
                 color = mat.GetColor("_BaseColor"),
                 colorEnd = mat.GetColor("_ColorEnd"),
                 gradient = mat.GetFloat("_Gradient"),
@@ -149,6 +151,7 @@ public static class SceneStore
         try
         {
             int n = 0;
+            var groups = new Dictionary<int, int>();   // new numbers, so loaded or copied strokes form their own groups
             foreach (var d in file.strokes)
             {
                 if (d.centerline == null || d.centerline.Count < 2) continue;
@@ -183,6 +186,11 @@ public static class SceneStore
                 info.centerline = new List<Vector3>(builder.Points);
                 info.length = builder.Length;
                 info.closed = d.closed;
+                if (d.group != 0)
+                {
+                    if (!groups.ContainsKey(d.group)) groups[d.group] = StrokeInfo.NewGroup();
+                    info.group = groups[d.group];
+                }
                 info.widths = d.widths != null ? new List<float>(d.widths) : new List<float>();
                 info.ups = d.ups != null ? new List<Vector3>(d.ups) : new List<Vector3>();
 

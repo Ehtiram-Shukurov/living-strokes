@@ -8,7 +8,7 @@ using TMPro;
 //   1. Record        hold the trigger and move your hand, let go to stop. Grip = leave it still, B = delete it,
 //                    A = give it the same movement as the last saved stroke
 //   2. Style         thumbstick left/right = move the still end to the other side (Rope), up/down = faster/slower,
-//                    Trigger = save, Grip = record again, A = More: style, the Feel dials and, for a group, Paint
+//                    Trigger = keep, Grip = record again, A = More: style and bounce
 // The same buttons mean the same thing everywhere: Trigger = yes, Grip = no or back, thumbstick = choose or adjust,
 // A = more, B = delete or undo.
 public class GestureRecorder : MonoBehaviour
@@ -20,6 +20,9 @@ public class GestureRecorder : MonoBehaviour
     [Tooltip("Old text on the left hand panel. Kept only so existing scenes still load. Hidden while the guide panel is on.")]
     public TMP_Text countdownText;
     public bool IsRecording { get; private set; }
+    public enum Stage { Idle, Perform, Recording, Adjust }
+    public Stage Now { get; private set; }
+    public int GroupsKept { get; private set; }   // how many times several strokes were kept as a group
 
     [Header("Instructions")]
     public bool useGuidePanel = true;
@@ -386,6 +389,7 @@ public class GestureRecorder : MonoBehaviour
 
     void Finish()
     {
+        Now = Stage.Idle;
         RemoveStillDot();
         IsRecording = false;
         currentStroke = null;
@@ -415,6 +419,7 @@ public class GestureRecorder : MonoBehaviour
                 yield return DoubleHaptic();
                 Destroy(stroke);
                 currentStroke = null;
+                Sfx.Remove();
                 Toast("Stroke deleted");
             }
             else Toast("Kept as a still drawing");
@@ -436,6 +441,7 @@ public class GestureRecorder : MonoBehaviour
     List<Quaternion> takeRotations;
     bool groupMode;   // true while several strokes share one movement
     bool picked;      // true while changing strokes picked with grip: B deletes them
+    bool newMovement; // a movement was recorded during this change
     bool deleteAsked;
 
     // Gives every stroke the recorded movement. In a group, strokes farther from where the hand started play it later,
@@ -468,9 +474,10 @@ public class GestureRecorder : MonoBehaviour
     // Style screen for one stroke or a group: flip the still end, speed, record again, save, and More.
     IEnumerator StyleLoop(List<GameObject> strokes, List<GesturePlayback> group)
     {
-        string step = groupMode ? "GROUP OF " + group.Count : "STEP 2 OF 2";
+        string step = "KEEP";
         while (!Aborted && group.Count > 0)
         {
+            Now = Stage.Adjust;
             var first = group[0];
             ShowStillDot(!groupMode && motionMode == StrokeMotionMode.Rope);
             bool rope = motionMode == StrokeMotionMode.Rope;
@@ -481,7 +488,7 @@ public class GestureRecorder : MonoBehaviour
             hints.Add(GuideHint.StickUD("Speed"));
             hints.Add(GuideHint.A("More"));
             if (picked) hints.Add(GuideHint.B("Delete"));
-            hints.Add(GuideHint.Trigger("Save"));
+            hints.Add(GuideHint.Trigger("Keep"));
             hints.Add(GuideHint.Grip("Record again"));
             Say(step, "Style: " + GesturePlayback.ModeTitle(motionMode), body, hints.ToArray());
             yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.A | Btn.Up | Btn.Down | (canFlip ? Btn.Left | Btn.Right : Btn.None) |
@@ -511,13 +518,19 @@ public class GestureRecorder : MonoBehaviour
                 foreach (var pb in group) if (pb != null) pb.PauseMotion();
                 yield return RecordHold(false);
                 if (Aborted) break;
-                if (recordedPositions != null) group = ApplyTake(strokes);
+                if (recordedPositions != null)
+                {
+                    newMovement = true;
+                    group = ApplyTake(strokes);
+                }
                 else foreach (var pb in group) if (pb != null) pb.ResumeMotion();   // went back: keep the previous movement
             }
             else
             {
                 Haptic(0.4f, 0.4f);
-                Toast(groupMode ? "Saved the group." : "Saved. Draw your next stroke.");
+                Sfx.Keep();
+                Toast(groupMode ? "Kept. They stay a group." : "Kept. Draw your next stroke.");
+                RememberGroup(strokes);
                 lastPositions = new List<Vector3>(first.RawPositions);
                 lastRotations = takeRotations != null ? new List<Quaternion>(takeRotations) : null;
                 lastSeconds = first.RecordedDuration;
@@ -533,63 +546,31 @@ public class GestureRecorder : MonoBehaviour
         }
     }
 
-    // Paint screen for a group. Timing: hold the trigger and sweep through the strokes; each moves as much later as you
-    // reached it after the first one. Amount: touch strokes to set how strongly they follow (stiff trunk, loose leaves).
-    public float paintRadius = 0.05f;
-
-    static bool Near(GameObject stroke, Vector3 point, float radius)
+    // Strokes animated together stay a group. A stroke given a movement of its own leaves its group.
+    void RememberGroup(List<GameObject> strokes)
     {
-        var info = stroke != null ? stroke.GetComponent<StrokeInfo>() : null;
-        if (info == null) return false;
-        Vector3 local = info.transform.InverseTransformPoint(point);
-        float r = radius / Mathf.Max(info.transform.lossyScale.x, 1e-4f);
-        foreach (var p in info.centerline)
-            if ((p - local).sqrMagnitude < r * r) return true;
-        return false;
+        int id = strokes.Count > 1 ? StrokeInfo.NewGroup() : 0;
+        if (strokes.Count == 1 && !newMovement) return;
+        if (strokes.Count > 1) GroupsKept++;
+        foreach (var s in strokes)
+        {
+            var info = s != null ? s.GetComponent<StrokeInfo>() : null;
+            if (info != null) info.group = id;
+        }
     }
 
-    IEnumerator PaintGroup(List<GesturePlayback> group)
+    // True when every stroke already moves and they are one group: A then changes their motion without recording.
+    static bool AlreadyAGroup(List<GameObject> strokes)
     {
-        bool timing = true;
-        float level = 1f;
-        string step = "GROUP OF " + group.Count;
-        while (!Aborted)
+        int id = 0;
+        foreach (var s in strokes)
         {
-            if (timing)
-                Say(step, "Paint: timing", "Hold the trigger and sweep through the strokes in the order they should move.",
-                    GuideHint.Trigger("Sweep"), GuideHint.StickLR("Timing / amount"), GuideHint.Grip("Back"));
-            else
-                Say(step, "Paint: amount", "Hold the trigger and touch strokes. Amount: " + level.ToString("0.00"),
-                    GuideHint.Trigger("Touch"), GuideHint.StickLR("Timing / amount"), GuideHint.StickUD("Amount"), GuideHint.Grip("Back"));
-            yield return WaitFor(Btn.Trigger | Btn.Left | Btn.Right | Btn.Up | Btn.Down | Btn.A | Btn.Grip);
-            if (Aborted || pressed == Btn.A || pressed == Btn.Grip) yield break;
-            if (pressed == Btn.Left || pressed == Btn.Right) { timing = !timing; continue; }
-            if (pressed == Btn.Up || pressed == Btn.Down)
-            {
-                level = Mathf.Clamp(level + (pressed == Btn.Up ? 0.25f : -0.25f), 0.25f, 2f);
-                continue;
-            }
-
-            // One pass while the trigger is held.
-            var touched = new HashSet<GesturePlayback>();
-            GesturePlayback first = null;
-            float firstTime = 0f;
-            while (!Aborted && TriggerValue() > 0.3f)
-            {
-                if (TryReadHand(out Vector3 hand, out Quaternion unused))
-                    foreach (var pb in group)
-                    {
-                        if (pb == null || touched.Contains(pb) || !Near(pb.gameObject, hand, paintRadius)) continue;
-                        touched.Add(pb);
-                        if (!timing) pb.SetAmount(level);
-                        else if (first == null) { first = pb; firstTime = Time.time; }
-                        else pb.FollowClock(first.PlaybackPhase, pb.Speed, (Time.time - firstTime) * pb.Speed);
-                        Haptic(0.2f, 0.03f);
-                    }
-                yield return null;
-            }
-            Toast(touched.Count + (touched.Count == 1 ? " stroke painted" : " strokes painted"));
+            var info = s.GetComponent<StrokeInfo>();
+            var pb = s.GetComponent<GesturePlayback>();
+            if (info == null || pb == null || pb.RawPositions == null || info.group == 0 || (id != 0 && info.group != id)) return false;
+            id = info.group;
         }
+        return true;
     }
 
     // Several strokes, one movement: record once, the movement travels through the group from where your hand starts.
@@ -609,12 +590,14 @@ public class GestureRecorder : MonoBehaviour
         picked = true;
         deleteAsked = false;
 
-        var single = strokes.Count == 1 ? strokes[0].GetComponent<GesturePlayback>() : null;
+        newMovement = false;
+        bool reopen = strokes.Count == 1 || AlreadyAGroup(strokes);
+        var single = reopen ? strokes[0].GetComponent<GesturePlayback>() : null;
         float keptLag = feelLag, keptSwing = feelSwing, keptSettle = feelSettle, keptStretch = feelStretch;
         if (single != null && single.RawPositions != null)
         {
-            // One stroke that already moves: change it where it is. Grip records a new movement.
-            groupMode = false;
+            // Already moving (one stroke, or a group): change it where it is. Grip records a new movement.
+            groupMode = strokes.Count > 1;
             motionMode = single.Mode;
             feelLag = single.Lag;
             feelSwing = single.Swing;
@@ -625,7 +608,7 @@ public class GestureRecorder : MonoBehaviour
             recordedRotations = single.RawRotations;
             recordedSeconds = single.RecordedDuration;
             changed = true;
-            yield return StyleLoop(strokes, new List<GesturePlayback> { single });
+            yield return StyleLoop(strokes, strokes.ConvertAll(s => s.GetComponent<GesturePlayback>()));
             // Those were this stroke's own dials. New strokes keep the ones from before.
             feelLag = keptLag; feelSwing = keptSwing; feelSettle = keptSettle; feelStretch = keptStretch;
         }
@@ -638,6 +621,7 @@ public class GestureRecorder : MonoBehaviour
             {
                 var group = ApplyTake(strokes);
                 changed = true;
+                newMovement = true;
                 yield return StyleLoop(strokes, group);
             }
             else if (!Aborted) Toast("Group cancelled");
@@ -648,6 +632,7 @@ public class GestureRecorder : MonoBehaviour
             yield return DoubleHaptic();
             drawingForUndo.ClearSelection();
             drawingForUndo.DeleteStrokes(strokes, before);
+            Sfx.Remove();
         }
         else if (changed && drawingForUndo != null) drawingForUndo.RememberMotion(before);
         picked = false;
@@ -658,71 +643,67 @@ public class GestureRecorder : MonoBehaviour
         Finish();
     }
 
-    // More menu (A on the style screen): the style, the Feel dials (Rope) that change how the stroke follows your
-    // movement, and Paint (group). Changes show live. Dial values stay for the next strokes until you change them again.
-    static readonly string[] DialNames = { "Lag", "Swing", "Settle", "Stretch" };
-    static readonly float[] DialStep = { 0.05f, 0.1f, 0.25f, 0.1f };
-    static readonly float[] DialMax = { 0.4f, 1f, 1.5f, 1f };
-    float DialValue(int i) { return i == 0 ? feelLag : (i == 1 ? feelSwing : (i == 2 ? feelSettle : feelStretch)); }
+    // More menu (A on the style screen): the style and, for Rope, how much it bounces. Changes show live and the
+    // choice stays for the next strokes.
+    public static readonly string[] BounceNames = { "Off", "Soft", "Medium", "Strong" };
+    static readonly float[] BounceLag = { 0f, 0.05f, 0.1f, 0.15f };
+    static readonly float[] BounceSwing = { 0f, 0.3f, 0.6f, 0.85f };
 
-    void SetDial(int i, float value)
+    // The preset closest to the current follow-through values.
+    public int Bounce
     {
-        value = Mathf.Clamp(Mathf.Round(value / DialStep[i]) * DialStep[i], 0f, DialMax[i]);
-        if (i == 0) feelLag = value; else if (i == 1) feelSwing = value; else if (i == 2) feelSettle = value; else feelStretch = value;
+        get
+        {
+            int best = 0;
+            float bestError = float.MaxValue;
+            for (int i = 0; i < BounceNames.Length; i++)
+            {
+                float error = Mathf.Abs(feelSwing - BounceSwing[i]) + Mathf.Abs(feelLag - BounceLag[i]);
+                if (error < bestError) { bestError = error; best = i; }
+            }
+            return best;
+        }
+        set
+        {
+            int i = Mathf.Clamp(value, 0, BounceNames.Length - 1);
+            feelLag = BounceLag[i];
+            feelSwing = BounceSwing[i];
+        }
     }
-
-    static string DialText(int i, float v)
-    {
-        if (i == 1 || i == 3) return v <= 0f ? "off" : v.ToString("0.0");
-        return v <= 0f ? "off" : v.ToString("0.00") + " s";
-    }
-
-    const int MenuLines = 4;   // what fits on the panel; the list scrolls
 
     IEnumerator MoreMenu(List<GesturePlayback> group)
     {
         int row = 0;
         while (!Aborted)
         {
-            var rows = new List<string> { "Style" };
-            if (motionMode == StrokeMotionMode.Rope) rows.AddRange(DialNames);
-            if (groupMode) rows.Add("Paint");
-            row = Mathf.Clamp(row, 0, rows.Count - 1);
-            ShowStillDot(!groupMode && motionMode == StrokeMotionMode.Rope);
+            bool rope = motionMode == StrokeMotionMode.Rope;
+            if (!rope) row = 0;
+            ShowStillDot(!groupMode && rope);
 
-            int top = Mathf.Clamp(row - 2, 0, Mathf.Max(0, rows.Count - MenuLines));
-            string body = "";
-            for (int i = top; i < rows.Count && i < top + MenuLines; i++)
-            {
-                int d = System.Array.IndexOf(DialNames, rows[i]);
-                string line = d >= 0 ? rows[i] + ": " + DialText(d, DialValue(d))
-                            : rows[i] == "Style" ? "Style: " + GesturePlayback.ModeTitle(motionMode) : "Paint";
-                body += (i > top ? "\n" : "") + (i == row ? "> " : "   ") + line;
-            }
-            bool paint = rows[row] == "Paint";
-            Say(groupMode ? "GROUP OF " + group.Count : "STEP 2 OF 2", "More: " + rows[row], body,
-                GuideHint.StickUD("Pick"), paint ? GuideHint.Trigger("Paint") : GuideHint.StickLR("Change"), GuideHint.Grip("Back"));
-            yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.A | Btn.Up | Btn.Down | (paint ? Btn.None : Btn.Left | Btn.Right));
+            string body = (row == 0 ? "> " : "   ") + "Style: " + GesturePlayback.ModeTitle(motionMode);
+            if (rope) body += "\n" + (row == 1 ? "> " : "   ") + "Bounce: " + BounceNames[Bounce];
+            Say("KEEP", row == 0 ? "More: Style" : "More: Bounce", body,
+                GuideHint.StickUD("Pick"), GuideHint.StickLR("Change"), GuideHint.Grip("Back"));
+            yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.A | Btn.Up | Btn.Down | Btn.Left | Btn.Right);
             if (Aborted) yield break;
             if (pressed == Btn.Up || pressed == Btn.Down)
             {
-                row = (row + (pressed == Btn.Down ? 1 : rows.Count - 1)) % rows.Count;
+                if (rope) row = 1 - row;
             }
             else if (pressed == Btn.Left || pressed == Btn.Right)
             {
-                int d = System.Array.IndexOf(DialNames, rows[row]);
-                if (d >= 0)
+                int dir = pressed == Btn.Right ? 1 : -1;
+                if (row == 1)
                 {
-                    SetDial(d, DialValue(d) + (pressed == Btn.Right ? 1f : -1f) * DialStep[d]);
+                    Bounce = Bounce + dir;
                     foreach (var pb in group) if (pb != null) pb.SetFollow(feelLag, feelSwing, feelSettle, feelStretch);
                 }
                 else
                 {
-                    motionMode = pressed == Btn.Right ? GesturePlayback.NextMode(motionMode) : GesturePlayback.PreviousMode(motionMode);
+                    motionMode = dir > 0 ? GesturePlayback.NextMode(motionMode) : GesturePlayback.PreviousMode(motionMode);
                     foreach (var pb in group) if (pb != null) pb.SetMode(motionMode);
                 }
             }
-            else if (paint && pressed == Btn.Trigger) yield return PaintGroup(group);
             else yield break;
         }
     }
@@ -737,22 +718,23 @@ public class GestureRecorder : MonoBehaviour
         recordedRotations = null;
         while (!Aborted)
         {
+            Now = Stage.Perform;
             ShowStillDot(!groupMode && motionMode == StrokeMotionMode.Rope);
             bool canReuse = firstTake && lastPositions != null;
             if (canDelete)
-                Say("PICKED", "Hold the trigger and move", "One movement for what you picked, starting where you begin.",
+                Say("PERFORM", "Hold the trigger and move", "One movement for what you picked, starting where you begin.",
                     GuideHint.Trigger("Hold and move"), GuideHint.Grip("Cancel"), GuideHint.B("Delete"));
             else if (groupMode)
-                Say("GROUP", "Hold the trigger and move", "One movement for all of them, starting where you begin.",
+                Say("PERFORM", "Hold the trigger and move", "One movement for all of them, starting where you begin.",
                     GuideHint.Trigger("Hold and move"), GuideHint.Grip("Back"));
             else if (canReuse)
-                Say("STEP 1 OF 2", "Hold the trigger and move", "Show the stroke how to move.",
+                Say("PERFORM", "Hold the trigger and move", "Show the stroke how to move.",
                     GuideHint.Trigger("Hold and move"), GuideHint.A("Same as last"), GuideHint.Grip("Keep still"), GuideHint.B("Delete"));
             else if (firstTake)
-                Say("STEP 1 OF 2", "Hold the trigger and move", "Show the stroke how to move.",
+                Say("PERFORM", "Hold the trigger and move", "Show the stroke how to move.",
                     GuideHint.Trigger("Hold and move"), GuideHint.Grip("Keep still"), GuideHint.B("Delete"));
             else
-                Say("STEP 1 OF 2", "Hold the trigger and move", "Show the stroke its new movement.",
+                Say("PERFORM", "Hold the trigger and move", "Show the stroke its new movement.",
                     GuideHint.Trigger("Hold and move"), GuideHint.Grip("Back"));
             Btn allowed = firstTake || canDelete ? Btn.Trigger | Btn.Grip | Btn.B : Btn.Trigger | Btn.Grip;
             if (canReuse) allowed |= Btn.A;
@@ -763,6 +745,8 @@ public class GestureRecorder : MonoBehaviour
             var rawRot = new List<Quaternion>();
             var rawTimes = new List<float>();
             // Each sample is stamped with the time of the frame it was read in, so a dropped frame does not bend the timing.
+            Now = Stage.Recording;
+            Sfx.RecordStart();
             float started = Time.time, elapsed = 0f;
             var trail = showTrail ? new RecordingTrail(currentStroke, trailColor, trailWidth) : null;
 
@@ -778,12 +762,13 @@ public class GestureRecorder : MonoBehaviour
                 }
                 var g = G;
                 if (g != null)
-                    g.ShowRecording("STEP 1 OF 2", "Recording", "Let go to finish.",
+                    g.ShowRecording("PERFORM", "Recording", "Let go to finish.",
                         elapsed / recordDuration, recordDuration - elapsed);
                 yield return null;
                 elapsed = Time.time - started;
             }
             Haptic(0.6f, 0.08f);
+            Sfx.RecordStop();
             if (trail != null) trail.Destroy();
 
             if (elapsed < minRecordSeconds || rawPos.Count < 4)

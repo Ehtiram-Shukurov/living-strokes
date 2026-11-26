@@ -4,25 +4,25 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
-// One button hint chip: a colored key label with a short action under it.
+// One button hint: the key in a small pill with a short action under it.
 public struct GuideHint
 {
     public string key;
     public string label;
-    public Color color;
+    public bool primary;   // the main thing to press on this screen
 
-    public GuideHint(string key, string label, Color color) { this.key = key; this.label = label; this.color = color; }
+    public GuideHint(string key, string label, bool primary = false) { this.key = key; this.label = label; this.primary = primary; }
 
-    public static GuideHint Trigger(string label) { return new GuideHint("TRIGGER", label, new Color(0.25f, 0.55f, 1f)); }
-    public static GuideHint Grip(string label) { return new GuideHint("GRIP", label, new Color(0.65f, 0.4f, 0.95f)); }
-    public static GuideHint A(string label) { return new GuideHint("A", label, new Color(0.2f, 0.72f, 0.4f)); }
-    public static GuideHint B(string label) { return new GuideHint("B", label, new Color(0.95f, 0.45f, 0.3f)); }
-    public static GuideHint Stick(string label) { return new GuideHint("STICK", label, new Color(0.62f, 0.62f, 0.68f)); }
-    public static GuideHint StickLR(string label) { return new GuideHint("STICK", "Left / right: " + label, new Color(0.95f, 0.7f, 0.2f)); }
-    public static GuideHint StickUD(string label) { return new GuideHint("STICK", "Up / down: " + label, new Color(0.62f, 0.62f, 0.68f)); }
+    public static GuideHint Trigger(string label) { return new GuideHint("TRIGGER", label, true); }
+    public static GuideHint Grip(string label) { return new GuideHint("GRIP", label); }
+    public static GuideHint A(string label) { return new GuideHint("A", label); }
+    public static GuideHint B(string label) { return new GuideHint("B", label); }
+    public static GuideHint Stick(string label) { return new GuideHint("STICK", label); }
+    public static GuideHint StickLR(string label) { return new GuideHint("STICK L/R", label); }
+    public static GuideHint StickUD(string label) { return new GuideHint("STICK U/D", label); }
 }
 
-// A readable instruction panel that floats in front of the user, below eye level, and is NOT attached to either hand.
+// A readable instruction card that floats in front of the user, below eye level, and is NOT attached to either hand.
 // It re-centers smoothly when you turn your head far enough, so it stays out of the way while you draw.
 // Built entirely in code, so the scene needs no extra objects.
 public class GuidePanel : MonoBehaviour
@@ -37,18 +37,32 @@ public class GuidePanel : MonoBehaviour
     public float followSpeed = 4f;
     public float worldScale = 0.00085f;     // canvas pixels to meters (800 x 500 px = 0.68 x 0.43 m)
 
+    // The look: dark card, white titles, grey text and keys, one teal accent.
+    static readonly Color Card = new Color(0.098f, 0.108f, 0.126f, 0.95f);
+    static readonly Color Pill = new Color(0.19f, 0.205f, 0.23f, 1f);
+    public static readonly Color Accent = new Color(0.17f, 0.77f, 0.71f, 1f);   // #2BC4B4
+    static readonly Color Deep = new Color(0.055f, 0.30f, 0.27f, 1f);           // filled buttons
+    static readonly Color Text = new Color(0.95f, 0.96f, 0.97f, 1f);
+    static readonly Color Quiet = new Color(0.604f, 0.631f, 0.663f, 1f);        // #9AA1A9
+    const string AccentHex = "#2BC4B4";
+    const string QuietHex = "#9AA1A9";
+
     static readonly Vector2 Size = new Vector2(800f, 500f);
+    static readonly string[] Steps = { "DRAW", "PERFORM", "KEEP" };
 
     Canvas canvas;
-    RectTransform root;
-    TMP_Text stepText, titleText, bodyText, countText, toastText, swatchText;
-    Image progressBack, progressFill, swatch;
-    RectTransform hintRow;
+    CanvasGroup content;
+    RectTransform root, swatchRow, hintRow;
+    TMP_Text stepText, titleText, bodyText, toastText, swatchText, coachText;
+    Image progressBack, progressFill, coachCard, cardButton;
+    TMP_Text cardButtonText;
     CanvasGroup toastGroup;
     readonly List<GameObject> chips = new List<GameObject>();
+    readonly List<Image> dots = new List<Image>();
     Coroutine toastRoutine;
     Transform cam;
     bool placed, following;
+    float shownAt;
     static Sprite roundSprite;
 
     public static GuidePanel Create()
@@ -67,29 +81,66 @@ public class GuidePanel : MonoBehaviour
 
     // ---------- public API ----------
 
-    // A normal instruction screen.
+    // A normal screen. step is "DRAW", "PERFORM" or "KEEP" to show where you are, or any short label.
     public void Show(string step, string title, string body, params GuideHint[] hints)
     {
-        stepText.text = step;
+        if (title != titleText.text) shownAt = Time.unscaledTime;
+        stepText.text = StepLine(step);
         titleText.text = title;
         bodyText.text = body;
-        countText.gameObject.SetActive(false);
-        bodyText.gameObject.SetActive(true);
+        bodyText.fontSize = 29;
+        cardButton.gameObject.SetActive(false);
         SetProgress(-1f);
-        SetSwatch(false);
+        swatchRow.gameObject.SetActive(false);
         BuildChips(hints);
     }
 
-    // Idle screen: shows the current brush color and size.
-    public void ShowIdle(Color brush, float halfWidth, int strokeCount, bool menuOpen)
+    // A card to read: room for more lines, and one wide button for the main choice. other = the second choice.
+    public void ShowCard(string title, string body, string key, string label, string other)
     {
-        Show("READY", "Draw a stroke",
+        Show("", title, body);
+        bodyText.fontSize = 26;
+        cardButton.gameObject.SetActive(true);
+        cardButtonText.text = "<b>" + key + "</b>   " + label + "<size=75%><color=" + QuietHex + ">        " + other + "</color></size>";
+    }
+
+    static string StepLine(string step)
+    {
+        if (System.Array.IndexOf(Steps, step) < 0) return "<color=" + AccentHex + ">" + step + "</color>";
+        string line = "";
+        foreach (var s in Steps)
+        {
+            string word = s.Substring(0, 1) + s.Substring(1).ToLowerInvariant();
+            string shown = s == step ? "<color=" + AccentHex + "><b>" + word + "</b></color>" : "<color=" + QuietHex + ">" + word + "</color>";
+            line += (line.Length > 0 ? "<color=" + QuietHex + ">   /   </color>" : "") + shown;
+        }
+        return line;
+    }
+
+    // Ready to draw: brush colors and size, and what the buttons do.
+    public void ShowReady(Color[] colors, int selected, float halfWidth, int strokeCount, bool menuOpen)
+    {
+        Show("DRAW", "Draw a stroke",
             menuOpen ? "Hand menu open. Look away from your left palm to close it."
-                     : "Left hand: X save, Y twice load.\nLeft stick click: hide this panel.\nRight stick click: light on or off.",
-            GuideHint.Trigger("Draw (press harder = thicker)"), GuideHint.StickLR("Color"), GuideHint.StickUD("Brush size"), GuideHint.Grip("Pick / move"), GuideHint.B("Undo"));
-        SetSwatch(true);
-        swatch.color = brush;
-        swatchText.text = (halfWidth * 200f).ToString("0.0") + " cm  |  " + strokeCount + (strokeCount == 1 ? " stroke" : " strokes");
+                     : "Squeeze a stroke to pick or drag it.\nLeft hand: X save, Y twice load.\nRight stick click: help.",
+            GuideHint.Trigger("Draw"), GuideHint.Stick("Color / size"), GuideHint.Grip("Pick / drag"), GuideHint.B("Undo"));
+
+        swatchRow.gameObject.SetActive(true);
+        while (dots.Count < colors.Length)
+        {
+            var dot = MakeImage(swatchRow, "Dot" + dots.Count, Color.white);
+            dots.Add(dot);
+        }
+        for (int i = 0; i < dots.Count; i++)
+        {
+            dots[i].gameObject.SetActive(i < colors.Length);
+            if (i >= colors.Length) continue;
+            dots[i].color = colors[i];
+            float size = i == selected ? 34f : 20f;
+            Anchor(dots[i].rectTransform, new Vector2(1, 0.5f), new Vector2(1, 0.5f), new Vector2(0.5f, 0.5f),
+                   new Vector2(-18f - (colors.Length - 1 - i) * 42f, 0f), new Vector2(size, size));
+        }
+        swatchText.text = (halfWidth * 200f).ToString("0.0") + " cm   " + strokeCount + (strokeCount == 1 ? " stroke" : " strokes");
     }
 
     // Shown when the right controller is not tracked (for example when only hands are tracked).
@@ -99,31 +150,27 @@ public class GuidePanel : MonoBehaviour
             "Drawing needs the right Touch controller. Put your hands down, pick it up, and hold it so the headset can see it.");
     }
 
-    // Big number during the "get ready" countdown.
-    public void ShowCountdown(string step, string title, int number)
-    {
-        stepText.text = step;
-        titleText.text = title;
-        bodyText.gameObject.SetActive(false);
-        countText.gameObject.SetActive(true);
-        countText.text = number.ToString();
-        SetProgress(-1f);
-        SetSwatch(false);
-        BuildChips();
-    }
-
     // Recording screen with a progress bar. progress is 0 to 1.
     public void ShowRecording(string step, string title, string body, float progress, float secondsLeft)
     {
-        stepText.text = step;
+        stepText.text = StepLine(step);
         titleText.text = title;
         bodyText.text = body;
-        bodyText.gameObject.SetActive(true);
-        countText.gameObject.SetActive(false);
-        SetSwatch(false);
+        bodyText.fontSize = 29;
+        cardButton.gameObject.SetActive(false);
+        swatchRow.gameObject.SetActive(false);
         SetProgress(progress);
         BuildChipsIfChanged("REC", Mathf.CeilToInt(secondsLeft) + "s left");
     }
+
+    // The tutorial's task, in its own card above the panel. Null or empty hides it.
+    public void SetCoach(string message)
+    {
+        bool on = !string.IsNullOrEmpty(message);
+        coachCard.gameObject.SetActive(on);
+        if (on) coachText.text = message;
+    }
+    public string CoachText { get { return coachCard != null && coachCard.gameObject.activeSelf ? coachText.text : ""; } }
 
     public void Toast(string message, float seconds = 2.2f)
     {
@@ -131,7 +178,7 @@ public class GuidePanel : MonoBehaviour
         toastRoutine = StartCoroutine(ToastRoutine(message, seconds));
     }
 
-    // Current screen title. Used by the automated self test.
+    // Current screen title and body. Used by the automated self test.
     public string CurrentTitle { get { return titleText != null ? titleText.text : ""; } }
     public string CurrentBody { get { return bodyText != null ? bodyText.text : ""; } }
 
@@ -150,28 +197,27 @@ public class GuidePanel : MonoBehaviour
         rt.localScale = Vector3.one * worldScale;
         root = rt;
 
-        var bg = MakeImage(root, "Background", new Color(0.05f, 0.06f, 0.09f, 0.9f));
+        var bg = MakeImage(root, "Background", Card);
         Stretch(bg.rectTransform, 0, 0, 0, 0);
 
-        var accent = MakeImage(root, "Accent", new Color(0.25f, 0.65f, 1f, 1f));
-        Anchor(accent.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0.5f, 1), new Vector2(0, 0), new Vector2(-80, 8));
+        var holder = new GameObject("Content", typeof(RectTransform), typeof(CanvasGroup));
+        var inner = holder.GetComponent<RectTransform>();
+        inner.SetParent(root, false);
+        Stretch(inner, 0, 0, 0, 0);
+        content = holder.GetComponent<CanvasGroup>();
 
-        stepText = MakeText(root, "Step", 24, FontStyles.Bold, new Color(0.55f, 0.8f, 1f), TextAlignmentOptions.TopLeft);
-        Anchor(stepText.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, 1), new Vector2(40, -26), new Vector2(-80, 34));
+        stepText = MakeText(inner, "Step", 24, FontStyles.Normal, Quiet, TextAlignmentOptions.TopLeft);
+        Anchor(stepText.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, 1), new Vector2(44, -30), new Vector2(-88, 34));
 
-        titleText = MakeText(root, "Title", 48, FontStyles.Bold, Color.white, TextAlignmentOptions.TopLeft);
-        Anchor(titleText.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, 1), new Vector2(40, -62), new Vector2(-80, 64));
+        titleText = MakeText(inner, "Title", 46, FontStyles.Bold, Text, TextAlignmentOptions.TopLeft);
+        Anchor(titleText.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, 1), new Vector2(44, -74), new Vector2(-88, 60));
 
-        bodyText = MakeText(root, "Body", 30, FontStyles.Normal, new Color(0.86f, 0.88f, 0.92f), TextAlignmentOptions.TopLeft);
-        Anchor(bodyText.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, 1), new Vector2(40, -134), new Vector2(-80, 150));
+        bodyText = MakeText(inner, "Body", 29, FontStyles.Normal, new Color(0.79f, 0.81f, 0.84f), TextAlignmentOptions.TopLeft);
+        Anchor(bodyText.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, 1), new Vector2(44, -146), new Vector2(-88, 160));
 
-        countText = MakeText(root, "Count", 150, FontStyles.Bold, Color.white, TextAlignmentOptions.Center);
-        Anchor(countText.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0.5f, 1), new Vector2(0, -120), new Vector2(0, 190));
-        countText.gameObject.SetActive(false);
-
-        progressBack = MakeImage(root, "ProgressBack", new Color(1f, 1f, 1f, 0.15f));
-        Anchor(progressBack.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, 1), new Vector2(40, -300), new Vector2(-80, 18));
-        progressFill = MakeImage(progressBack.rectTransform, "ProgressFill", new Color(0.25f, 0.85f, 0.95f, 1f));
+        progressBack = MakeImage(inner, "ProgressBack", Pill);
+        Anchor(progressBack.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, 1), new Vector2(44, -300), new Vector2(-88, 14));
+        progressFill = MakeImage(progressBack.rectTransform, "ProgressFill", Accent);
         progressFill.rectTransform.anchorMin = new Vector2(0, 0);
         progressFill.rectTransform.anchorMax = new Vector2(0, 1);
         progressFill.rectTransform.pivot = new Vector2(0, 0.5f);
@@ -179,22 +225,36 @@ public class GuidePanel : MonoBehaviour
         progressFill.rectTransform.offsetMax = Vector2.zero;
         progressBack.gameObject.SetActive(false);
 
-        swatch = MakeImage(root, "Swatch", Color.white);
-        Anchor(swatch.rectTransform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(1, 1), new Vector2(-40, -70), new Vector2(56, 56));
-        swatchText = MakeText(root, "SwatchText", 22, FontStyles.Normal, new Color(0.8f, 0.82f, 0.88f), TextAlignmentOptions.TopRight);
-        Anchor(swatchText.rectTransform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(1, 1), new Vector2(-40, -26), new Vector2(360, 34));
-        SetSwatch(false);
+        var swatches = new GameObject("Swatches", typeof(RectTransform));
+        swatchRow = swatches.GetComponent<RectTransform>();
+        swatchRow.SetParent(inner, false);
+        Anchor(swatchRow, new Vector2(1, 1), new Vector2(1, 1), new Vector2(1, 1), new Vector2(-34, -66), new Vector2(240, 44));
+        swatchText = MakeText(swatchRow, "SwatchText", 21, FontStyles.Normal, Quiet, TextAlignmentOptions.TopRight);
+        Anchor(swatchText.rectTransform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(1, 1), new Vector2(-2, 36), new Vector2(360, 30));
+        swatchRow.gameObject.SetActive(false);
 
         var rowGo = new GameObject("Hints", typeof(RectTransform));
         hintRow = rowGo.GetComponent<RectTransform>();
-        hintRow.SetParent(root, false);
-        Anchor(hintRow, new Vector2(0, 0), new Vector2(1, 0), new Vector2(0.5f, 0), new Vector2(0, 24), new Vector2(-60, 130));
+        hintRow.SetParent(inner, false);
+        Anchor(hintRow, new Vector2(0, 0), new Vector2(1, 0), new Vector2(0.5f, 0), new Vector2(0, 22), new Vector2(-60, 128));
 
-        var toastBg = MakeImage(root, "Toast", new Color(0.12f, 0.45f, 0.3f, 0.95f));
-        Anchor(toastBg.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 0), new Vector2(0, 14), new Vector2(560, 54));
+        cardButton = MakeImage(inner, "CardButton", Deep);
+        Anchor(cardButton.rectTransform, new Vector2(0, 0), new Vector2(1, 0), new Vector2(0.5f, 0), new Vector2(0, 22), new Vector2(-64, 68));
+        cardButtonText = MakeText(cardButton.rectTransform, "CardButtonText", 30, FontStyles.Normal, Text, TextAlignmentOptions.Center);
+        Stretch(cardButtonText.rectTransform, 12, 6, 12, 6);
+        cardButton.gameObject.SetActive(false);
+
+        coachCard = MakeImage(root, "Coach", new Color(0.055f, 0.2f, 0.19f, 0.97f));
+        Anchor(coachCard.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0.5f, 0), new Vector2(0, 80), new Vector2(0, 128));
+        coachText = MakeText(coachCard.rectTransform, "CoachText", 30, FontStyles.Normal, Text, TextAlignmentOptions.MidlineLeft);
+        Stretch(coachText.rectTransform, 40, 10, 40, 10);
+        coachCard.gameObject.SetActive(false);
+
+        var toastBg = MakeImage(root, "Toast", new Color(Pill.r, Pill.g, Pill.b, 0.98f));
+        Anchor(toastBg.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 0), new Vector2(0, 14), new Vector2(600, 56));
         toastGroup = toastBg.gameObject.AddComponent<CanvasGroup>();
         toastGroup.alpha = 0f;
-        toastText = MakeText(toastBg.rectTransform, "ToastText", 28, FontStyles.Bold, Color.white, TextAlignmentOptions.Center);
+        toastText = MakeText(toastBg.rectTransform, "ToastText", 27, FontStyles.Normal, Text, TextAlignmentOptions.Center);
         Stretch(toastText.rectTransform, 10, 4, 10, 4);
     }
 
@@ -274,7 +334,7 @@ public class GuidePanel : MonoBehaviour
     {
         string sig = key + "|" + label;
         if (sig == lastChipKey) return;
-        BuildChips(new GuideHint(key, label, new Color(0.9f, 0.25f, 0.3f)));
+        BuildChips(new GuideHint(key, label, true));
     }
 
     void BuildChips(params GuideHint[] hints)
@@ -289,7 +349,7 @@ public class GuidePanel : MonoBehaviour
         if (hints == null || hints.Length == 0) return;
 
         float total = Size.x - 60f;
-        float gap = 16f;
+        float gap = 14f;
         float w = Mathf.Min(200f, (total - gap * (hints.Length - 1)) / hints.Length);
         float rowWidth = w * hints.Length + gap * (hints.Length - 1);
         float x0 = -rowWidth * 0.5f + w * 0.5f;
@@ -304,31 +364,25 @@ public class GuidePanel : MonoBehaviour
             crt.sizeDelta = new Vector2(w, 120f);
             crt.anchoredPosition = new Vector2(x0 + i * (w + gap), 0f);
 
-            var pill = MakeImage(crt, "Key", hints[i].color);
-            Anchor(pill.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, 0), new Vector2(w, 48));
-            var keyText = MakeText(pill.rectTransform, "KeyText", 26, FontStyles.Bold, Color.white, TextAlignmentOptions.Center);
+            var pill = MakeImage(crt, "Key", hints[i].primary ? Deep : Pill);
+            Anchor(pill.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, 0), new Vector2(w, 46));
+            var keyText = MakeText(pill.rectTransform, "KeyText", 23, FontStyles.Bold, Text, TextAlignmentOptions.Center);
             keyText.enableAutoSizing = true;
-            keyText.fontSizeMin = 14;
-            keyText.fontSizeMax = 26;
+            keyText.fontSizeMin = 13;
+            keyText.fontSizeMax = 23;
             keyText.textWrappingMode = TextWrappingModes.NoWrap;
             Stretch(keyText.rectTransform, 4, 2, 4, 2);
             keyText.text = hints[i].key;
 
-            var label = MakeText(crt, "Label", 26, FontStyles.Normal, Color.white, TextAlignmentOptions.Top);
+            var label = MakeText(crt, "Label", 24, FontStyles.Normal, Quiet, TextAlignmentOptions.Top);
             label.enableAutoSizing = true;
-            label.fontSizeMin = 16;
-            label.fontSizeMax = 26;
-            Anchor(label.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, -56), new Vector2(w + 10, 64));
+            label.fontSizeMin = 15;
+            label.fontSizeMax = 24;
+            Anchor(label.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, -56), new Vector2(w + 8, 62));
             label.text = hints[i].label;
 
             chips.Add(chip);
         }
-    }
-
-    void SetSwatch(bool on)
-    {
-        swatch.gameObject.SetActive(on);
-        swatchText.gameObject.SetActive(on);
     }
 
     void SetProgress(float p)
@@ -355,22 +409,32 @@ public class GuidePanel : MonoBehaviour
 
     // ---------- hide and show ----------
 
-    bool prevLeftClick;
+    bool prevLeftClick, bothClicked;
+    float leftDownAt;
     bool hiddenByUser;
 
     // True while the user hid the panel with the left thumbstick (photo mode). The brush dot hides too.
     public bool HiddenByUser { get { return hiddenByUser; } }
 
-    // Left thumbstick click hides or shows the panel, so it can be kept out of photos and teaser videos.
-    // Ignored when both sticks are clicked together (that starts the benchmark).
+    // A short left thumbstick click hides or shows the panel, so it can be kept out of photos and teaser videos.
+    // A long hold is the measuring switch, and both sticks together start the benchmark: neither hides the panel.
     void Update()
     {
+        // A short fade when the screen changes.
+        content.alpha = Mathf.Lerp(0.35f, 1f, Mathf.Clamp01((Time.unscaledTime - shownAt) / 0.18f));
+
         var left = UnityEngine.XR.InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.LeftHand);
         var right = UnityEngine.XR.InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.RightHand);
         bool l = false, r = false;
         if (left.isValid) left.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primary2DAxisClick, out l);
         if (right.isValid) right.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primary2DAxisClick, out r);
-        if (l && !prevLeftClick && !r)
+        if (l && !prevLeftClick)
+        {
+            leftDownAt = Time.unscaledTime;
+            bothClicked = false;
+        }
+        if (l && r) bothClicked = true;
+        if (!l && prevLeftClick && !bothClicked && Time.unscaledTime - leftDownAt < 1f)
         {
             hiddenByUser = !hiddenByUser;
             SetVisible(!hiddenByUser);
