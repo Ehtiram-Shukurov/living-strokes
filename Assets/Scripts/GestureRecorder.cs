@@ -55,6 +55,14 @@ public class GestureRecorder : MonoBehaviour
     [Range(0f, 0.5f)] public float loopVariation = 0.15f;
     [Tooltip("Auto = back and forth for a sweep (hand ended far from where it started), loop otherwise.")]
     public LoopShape loopShape = LoopShape.Auto;
+    [Header("Follow-through for Rope (0 = off)")]
+    [Tooltip("Extra seconds the free end trails behind your movement.")]
+    [Range(0f, 0.5f)] public float followLag = 0f;
+    [Tooltip("How far the free end swings past and back. 0 = none, 1 = very springy (goes past your hand).")]
+    [Range(0f, 1f)] public float followSwing = 0f;
+    [Tooltip("Seconds of stillness added after your movement, so the stroke comes to rest before it repeats.")]
+    [Range(0f, 2f)] public float followSettle = 0f;
+
     [Header("Travelling light and reuse")]
     [Tooltip("Parts of a stroke brighten while they play a fast part of your movement. Right thumbstick click switches it.")]
     public bool travellingLight = true;
@@ -121,6 +129,9 @@ public class GestureRecorder : MonoBehaviour
         GesturePlayback.ScaleGain = scaleGain;
         GesturePlayback.UseRecordedTime = faithfulReplay;
         GesturePlayback.Variation = loopVariation;
+        GesturePlayback.FollowLag = followLag;
+        GesturePlayback.FollowSwing = followSwing;
+        GesturePlayback.FollowSettle = followSettle;
         GesturePlayback.LoopMode = loopShape;
         GesturePlayback.ExportOnInit = exportTakes;
         GesturePlayback.ExportLabel = exportLabel;

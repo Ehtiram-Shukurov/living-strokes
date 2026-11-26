@@ -39,6 +39,10 @@ public class GesturePlayback : MonoBehaviour
     public static LoopShape LoopMode = LoopShape.Auto;
     public static bool ExportOnInit = false;
     public static string ExportLabel = "take";
+    // Follow-through for Rope (see FollowThrough.cs). All 0 = plain Rope.
+    public static float FollowLag = 0f;     // extra seconds the free end trails behind
+    public static float FollowSwing = 0f;   // 0 to 1, how far it swings past and back
+    public static float FollowSettle = 0f;  // seconds of stillness after the movement
 
     // Faithful replay: the stroke moves by the real distance your hand moved, and one loop lasts as long as the recording.
     public static bool FaithfulScale = true;
@@ -87,7 +91,17 @@ public class GesturePlayback : MonoBehaviour
     public float LightRange { get; private set; }
     const float LightStep = 0.03f;
 
-    Texture2D motionTex, rotTex, shakeTex;
+    Texture2D motionTex, rotTex, shakeTex, followTex;
+
+    // Follow-through bake for Rope (null = plain Rope).
+    Vector3[] followData;
+    int followFrames;
+    float followLoopSeconds, followLightLow, followLightRange;
+    public bool HasFollow { get { return followData != null; } }
+    public float Lag { get; private set; }
+    public float Swing { get; private set; }
+    public float Settle { get; private set; }
+    bool UsesFollow(StrokeMotionMode mode) { return mode == StrokeMotionMode.Rope && HasFollow; }
     readonly List<Material> ownMaterials = new List<Material>();
 
     // ---------- style parameters ----------
@@ -236,6 +250,7 @@ public class GesturePlayback : MonoBehaviour
             cpu.Init(offsets, density, power, envelope, Speed, amplitude, rigid, Rotations, Pivot, PingPong);
             cpu.SetGrab(GrabU, PinFar);
         }
+        SetFollow(FollowLag, FollowSwing, FollowSettle);
 
         if (ExportOnInit)
             GestureExporter.Export(this, ExportLabel);
@@ -244,7 +259,65 @@ public class GesturePlayback : MonoBehaviour
     float NaturalSpeed(StrokeMotionMode mode)
     {
         if (mode == StrokeMotionMode.Shake && HasShake) return 1f / Mathf.Max(ShakeDuration, 0.1f);
+        if (UsesFollow(mode)) return 1f / Mathf.Max(followLoopSeconds, 0.05f);   // Settle makes the loop longer
         return GestureSpeed;
+    }
+
+    // Sets the follow-through dials for Rope and bakes them (a few milliseconds). All 0 = plain Rope again.
+    public void SetFollow(float lag, float swing, float settle)
+    {
+        Lag = Mathf.Max(0f, lag);
+        Swing = Mathf.Clamp01(swing);
+        Settle = Mathf.Max(0f, settle);
+        if (followTex != null) Destroy(followTex);
+        followTex = null;
+        followData = null;
+        if (Offsets != null && !FollowThrough.IsOff(Lag, Swing, Settle))
+        {
+            followData = FollowThrough.Bake(Offsets, AmplitudeFor(StrokeMotionMode.Rope), PingPong, 1f / Mathf.Max(GestureSpeed, 0.0001f),
+                                            RopeDelay, EnvelopeFor(StrokeMotionMode.Rope), Lag, Swing, Settle,
+                                            out followFrames, out followLoopSeconds);
+            followTex = new Texture2D(FollowThrough.Points, followFrames, TextureFormat.RGBAFloat, false);
+            followTex.wrapMode = TextureWrapMode.Clamp;
+            followTex.wrapModeV = TextureWrapMode.Repeat;
+            followTex.filterMode = FilterMode.Bilinear;
+            var pixels = new Color[followData.Length];
+            for (int i = 0; i < followData.Length; i++) pixels[i] = new Color(followData[i].x, followData[i].y, followData[i].z, 1f);
+            followTex.SetPixels(pixels);
+            followTex.Apply();
+            MeasureFollowSpeed();
+        }
+        foreach (var r in GetComponentsInChildren<MeshRenderer>())
+            r.material.SetTexture("_FollowTex", followTex);
+        var cpu = GetComponent<GesturePlaybackCPU>();
+        if (cpu != null) cpu.SetFollow(followData, followFrames);
+        SetMotionBounds();
+        SetMode(Mode);
+    }
+
+    // Light for follow-through: from how fast the free end moves over the loop (same rule as MeasureHandSpeed).
+    void MeasureFollowSpeed()
+    {
+        const int n = 240;
+        float sum = 0f, peak = 0f;
+        for (int i = 0; i < n; i++)
+        {
+            float s = FollowSpeed(1f, i / (float)n) / Mathf.Max(AmplitudeFor(StrokeMotionMode.Rope), 1e-5f);
+            sum += s;
+            peak = Mathf.Max(peak, s);
+        }
+        followLightLow = sum / n;
+        followLightRange = peak > 0.01f ? Mathf.Max(peak - followLightLow, 0.5f * peak) : 0f;
+        // The shader works in meters, so scale back.
+        float amp = AmplitudeFor(StrokeMotionMode.Rope);
+        followLightLow *= amp;
+        followLightRange *= amp;
+    }
+
+    float FollowSpeed(float u, float x)
+    {
+        return (GesturePlaybackCPU.SampleFollow(followData, followFrames, u, x)
+              - GesturePlaybackCPU.SampleFollow(followData, followFrames, u, x - LightStep)).magnitude / LightStep;
     }
 
     // Stores a grab-and-shake recording and makes it available as the Shake style.
@@ -308,6 +381,11 @@ public class GesturePlayback : MonoBehaviour
     public float LightAt(StrokeMotionMode mode, float u, float timeOffset)
     {
         if (LightRange <= 0f || mode == StrokeMotionMode.Shake) return 0f;
+        if (UsesFollow(mode))
+        {
+            GesturePlaybackCPU.Timing(u, RopeDelay, 1f, EnvelopeFor(mode), GrabU, PinFar, out float unused, out float ua);
+            return followLightRange > 0f ? Mathf.Clamp01((FollowSpeed(u, timeOffset) - followLightLow * ua) / followLightRange) : 0f;
+        }
         Parameters(mode, out float density, out float power, out int envelope, out float amplitude, out bool rigid);
         float time = timeOffset, strength = 1f;
         if (!rigid)
@@ -339,6 +417,8 @@ public class GesturePlayback : MonoBehaviour
         reach *= amplitude;
         if (HasShake)
             foreach (var d in shakeData) reach = Mathf.Max(reach, d.magnitude);
+        if (HasFollow)
+            foreach (var d in followData) reach = Mathf.Max(reach, d.magnitude);   // Swing can go past the hand
         reach *= 1f + Variation;
 
         foreach (var r in GetComponentsInChildren<MeshRenderer>())
@@ -363,8 +443,10 @@ public class GesturePlayback : MonoBehaviour
     {
         bool shake = Mode == StrokeMotionMode.Shake && HasShake;
         mat.SetFloat("_ShakeMode", (shake && !UseCpuBaseline) ? 1f : 0f);
-        mat.SetFloat("_LightLow", LightLow);
-        mat.SetFloat("_LightRange", LightRange);
+        bool follow = UsesFollow(Mode);
+        mat.SetFloat("_FollowMode", (follow && !UseCpuBaseline) ? 1f : 0f);
+        mat.SetFloat("_LightLow", follow ? followLightLow : LightLow);
+        mat.SetFloat("_LightRange", follow ? followLightRange : LightRange);
         mat.SetFloat("_WaveDensity", density);
         mat.SetFloat("_DelayPower", power);
         mat.SetFloat("_EnvelopeMode", envelope);
@@ -432,7 +514,7 @@ public class GesturePlayback : MonoBehaviour
             rotation = Quaternion.SlerpUnclamped(Quaternion.identity, q, vary);
             return true;
         }
-        displacement = GesturePlaybackCPU.Displacement(Offsets, u, t, density, power, envelope, amplitude, PingPong, GrabU, PinFar) * vary;
+        displacement = MotionAt(Mode, u, t) * vary;
         return true;
     }
 
@@ -601,6 +683,7 @@ public class GesturePlayback : MonoBehaviour
         {
             cpu.SetShape(density, power, envelope, amplitude, rigid);
             cpu.SetShake(mode == StrokeMotionMode.Shake && HasShake ? shakeData : null, shakeFrames);
+            cpu.SetFollow(UsesFollow(mode) ? followData : null, followFrames);
         }
         ApplySpeed();
     }
@@ -671,6 +754,7 @@ public class GesturePlayback : MonoBehaviour
         if (motionTex != null) Destroy(motionTex);
         if (rotTex != null) Destroy(rotTex);
         if (shakeTex != null) Destroy(shakeTex);
+        if (followTex != null) Destroy(followTex);
         foreach (var m in ownMaterials)
             if (m != null) Destroy(m);
     }
@@ -682,6 +766,8 @@ public class GesturePlayback : MonoBehaviour
     {
         if (mode == StrokeMotionMode.Shake && HasShake)
             return GesturePlaybackCPU.SampleShake(shakeData, shakeFrames, u, timeOffset);
+        if (UsesFollow(mode))
+            return GesturePlaybackCPU.SampleFollow(followData, followFrames, u, timeOffset);
         Parameters(mode, out float density, out float power, out int envelope, out float amplitude, out bool rigid);
         if (rigid)
         {
@@ -712,7 +798,8 @@ public class GesturePlayback : MonoBehaviour
             return;
         }
         GesturePlaybackCPU.RingMotion(Offsets, u, timeOffset, density, power, envelope, amplitude, PingPong, GrabU, PinFar,
-                                      StrokeLength, tangent, out Vector3 d, out Vector3 k, out float c);
+                                      StrokeLength, tangent, out Vector3 d, out Vector3 k, out float c,
+                                      UsesFollow(mode) ? followData : null, followFrames);
         position = vertex - fromCenter + d + GesturePlaybackCPU.Tilt(fromCenter, k, c);
         deformedNormal = GesturePlaybackCPU.Tilt(normal, k, c);
     }

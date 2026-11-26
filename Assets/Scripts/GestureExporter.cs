@@ -103,6 +103,8 @@ public static class GestureExporter
                 "max_deviation_m=" + pb.MaxDeviation.ToString("R", ci) + "\n" +
                 "recorded_duration_s=" + pb.RecordedDuration.ToString("R", ci) + "\n" +
                 "back_and_forth=" + pb.PingPong + "\n" +
+                "follow_lag_s=" + pb.Lag.ToString("R", ci) + "\nfollow_swing=" + pb.Swing.ToString("R", ci) +
+                "\nfollow_settle_s=" + pb.Settle.ToString("R", ci) + "\n" +
                 "variation=" + GesturePlayback.Variation.ToString("R", ci) + "\n" +
                 "rope_delay_at_free_end=" + delay.ToString("R", ci) + "\n" +
                 "amplitude_pulse_m=" + pb.AmplitudeFor(StrokeMotionMode.Pulse).ToString("R", ci) + "\n" +

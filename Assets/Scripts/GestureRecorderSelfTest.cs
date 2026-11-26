@@ -218,6 +218,63 @@ public class GestureRecorderSelfTest : MonoBehaviour
         return path;
     }
 
+    // Follow-through on Rope: dials at 0 are plain Rope, Swing makes the free end go past rest and back, the still end
+    // stays still, the loop has no jump, and the shader is told to use it only for Rope.
+    void CheckFollowThrough(Material mat)
+    {
+        var stroke = StrokeFactory.Build("SelfTestFollow", mat, 80, 0.4f, 0.01f, null, new Vector3(0f, 0.2f, 1.5f));
+        var pb = stroke.AddComponent<GesturePlayback>();
+        float lag = GesturePlayback.FollowLag, swing = GesturePlayback.FollowSwing, settle = GesturePlayback.FollowSettle;
+        GesturePlayback.FollowLag = GesturePlayback.FollowSwing = GesturePlayback.FollowSettle = 0f;
+        pb.Init(Flick(), StrokeMotionMode.Rope, 1.5f);
+        GesturePlayback.FollowLag = lag; GesturePlayback.FollowSwing = swing; GesturePlayback.FollowSettle = settle;
+        var plain = new Vector3[50];
+        for (int k = 0; k < 50; k++) plain[k] = pb.MotionAt(StrokeMotionMode.Rope, 1f, k / 50f);
+
+        // The bake with every dial at 0 is the Rope formula.
+        pb.Parameters(StrokeMotionMode.Rope, out float density, out float power, out int envelope, out float amplitude, out bool rigid);
+        var zero = FollowThrough.Bake(pb.Offsets, amplitude, pb.PingPong, 1.5f, GesturePlayback.RopeDelay, envelope, 0f, 0f, 0f,
+                                      out int zeroFrames, out float zeroLoop);
+        float worst = 0f;
+        for (int k = 0; k < zeroFrames; k++)
+            for (int i = 0; i < FollowThrough.Points; i++)
+            {
+                Vector3 rope = GesturePlaybackCPU.Displacement(pb.Offsets, i / (FollowThrough.Points - 1f), k / (float)zeroFrames,
+                                                               density, power, envelope, amplitude, pb.PingPong);
+                worst = Mathf.Max(worst, (zero[k * FollowThrough.Points + i] - rope).magnitude);
+            }
+        Check(worst < 0.001f, "follow-through with all dials at 0 is plain Rope (" + (worst * 1000f).ToString("0.000") + " mm)");
+
+        pb.SetFollow(0.15f, 0.7f, 0.5f);
+        Check(pb.HasFollow && Mathf.Approximately(Mat(stroke, "_FollowMode"), 1f), "Lag, Swing and Settle switch the shader to follow-through");
+        Check(Mathf.Abs(pb.Speed - 1f / 2f) < 0.001f, "Settle makes the loop longer (" + (1f / pb.Speed).ToString("0.00") + " s)");
+        float low = 0f, high = 0f, anchor = 0f;
+        for (int k = 0; k < 400; k++)
+        {
+            Vector3 tip = pb.MotionAt(StrokeMotionMode.Rope, 1f, k / 400f);
+            low = Mathf.Min(low, tip.y);
+            high = Mathf.Max(high, tip.y);
+            anchor = Mathf.Max(anchor, pb.MotionAt(StrokeMotionMode.Rope, 0f, k / 400f).magnitude);
+        }
+        Check(high > 0.13f && low < -0.01f, "Swing keeps the flick's height and swings past rest (up " + (high * 100f).ToString("0.0") + " cm, down " + (-low * 100f).ToString("0.0") + " cm)");
+        Check(anchor < 0.001f, "the still end stays still with follow-through (" + (anchor * 1000f).ToString("0.00") + " mm)");
+        float seam = (pb.MotionAt(StrokeMotionMode.Rope, 1f, 0f) - pb.MotionAt(StrokeMotionMode.Rope, 1f, 0.9999f)).magnitude;
+        Check(seam < 0.002f, "no jump where the follow-through loop repeats (" + (seam * 1000f).ToString("0.00") + " mm)");
+        int outside = VerticesOutsideBounds(stroke, pb);
+        Check(outside == 0, "the swinging stroke stays inside its bounds (" + outside + " samples outside)");
+
+        pb.SetMode(StrokeMotionMode.Pulse);
+        bool offForPulse = Mathf.Approximately(Mat(stroke, "_FollowMode"), 0f);
+        pb.SetMode(StrokeMotionMode.Rope);
+        Check(offForPulse && Mathf.Approximately(Mat(stroke, "_FollowMode"), 1f), "follow-through is used only for Rope");
+
+        pb.SetFollow(0f, 0f, 0f);
+        float back = 0f;
+        for (int k = 0; k < 50; k++) back = Mathf.Max(back, (pb.MotionAt(StrokeMotionMode.Rope, 1f, k / 50f) - plain[k]).magnitude);
+        Check(!pb.HasFollow && Mathf.Approximately(Mat(stroke, "_FollowMode"), 0f) && back < 1e-5f, "setting the dials back to 0 gives plain Rope again");
+        Destroy(stroke);
+    }
+
     // The light must travel along the stroke with the movement, and stay off for a steady one.
     void CheckLight(Material mat)
     {
@@ -527,6 +584,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         yield return CheckSameAsLast(mat);
         yield return CheckExport(mat);
         CheckLight(mat);
+        CheckFollowThrough(mat);
         CheckBending(mat);
         yield return CheckGlitches(stroke, circle);
 

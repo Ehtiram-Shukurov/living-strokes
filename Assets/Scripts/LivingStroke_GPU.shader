@@ -40,6 +40,9 @@ Shader "Custom/LivingStroke_GPU"
         _GrabU ("Grab Position", Float) = 1.0
         // 1 = the end farthest from the grab point stays still (like a rope tied at the other end).
         _PinFar ("Pin Far End", Float) = 1.0
+        // Follow-through (Rope with Lag, Swing or Settle): the whole motion baked per point (x) per moment (y), meters.
+        _FollowTex ("Follow-through Texture (Float)", 2D) = "black" {}
+        _FollowMode ("Follow-through", Float) = 0.0
     }
     SubShader
     {
@@ -97,6 +100,8 @@ Shader "Custom/LivingStroke_GPU"
                 float _ShakeNodes;
                 float _GrabU;
                 float _PinFar;
+                float _FollowMode;
+                float4 _FollowTex_TexelSize;
             CBUFFER_END
 
             TEXTURE2D(_MotionTex);
@@ -105,6 +110,8 @@ Shader "Custom/LivingStroke_GPU"
             SAMPLER(sampler_RotTex);
             TEXTURE2D(_ShakeTex);
             SAMPLER(sampler_ShakeTex);
+            TEXTURE2D(_FollowTex);
+            SAMPLER(sampler_FollowTex);
 
             float _LivingLight;   // global switch for all strokes
 
@@ -127,10 +134,22 @@ Shader "Custom/LivingStroke_GPU"
                 return f;
             }
 
+            // Follow-through: the baked displacement of the point at u at loop time x (meters, before variation).
+            // Texel k of a row is the moment k / frames, so sample half a texel later to land on it.
+            float3 FollowAt(float u, float x)
+            {
+                float points = max(_FollowTex_TexelSize.z, 2.0);
+                float cu = (saturate(u) * (points - 1.0) + 0.5) / points;
+                float cv = frac(x) + 0.5 * _FollowTex_TexelSize.y;
+                return SAMPLE_TEXTURE2D_LOD(_FollowTex, sampler_FollowTex, float2(cu, cv), 0).xyz;
+            }
+
             // How far the centerline point at u (0 to 1 along the stroke) is moved at this moment (Rope, Wave).
             // Also returns which moment of the recording this point is playing, and how strongly.
             float3 Displace(float u, float timeOffset, float amplitude, out float sampleTime, out float envelope)
             {
+                sampleTime = timeOffset;
+                envelope = 0.0;
                 // Distance from the anchor. Mode 4 counts from the other end, mode 5 from the join of a closed shape.
                 float ua;
                 if (_EnvelopeMode > 6.5)
@@ -148,6 +167,14 @@ Shader "Custom/LivingStroke_GPU"
                 {
                     ua = _EnvelopeMode > 4.5 ? 1.0 - abs(2.0 * u - 1.0) : (_EnvelopeMode > 3.5 ? 1.0 - u : u);
                 }
+                float3 result;
+                if (_FollowMode > 0.5)
+                {
+                    envelope = ua;
+                    result = FollowAt(u, timeOffset) * (amplitude / max(_Amplitude, 0.00001));
+                }
+                else
+                {
                 float delay = pow(max(ua, 0.00001), _DelayPower) * _WaveDensity;
                 sampleTime = timeOffset - delay;
                 float samplePoint = LoopCoord(sampleTime);
@@ -160,7 +187,9 @@ Shader "Custom/LivingStroke_GPU"
                 envelope = _EnvelopeMode > 5.5 ? (_PinFar > 0.5 ? 1.0 - ua : 1.0)
                                : (_EnvelopeMode > 2.5 ? ua : (_EnvelopeMode > 1.5 ? 1.0 : (_EnvelopeMode > 0.5 ? envelopeAnchored : envelopeHalf)));
 
-                return rawOffset.xyz * envelope * amplitude;
+                result = rawOffset.xyz * envelope * amplitude;
+                }
+                return result;
             }
 
             // 0 to 1: how fast the hand was at this moment of the recording, compared with the rest of it.
@@ -170,6 +199,14 @@ Shader "Custom/LivingStroke_GPU"
                 float3 now = SAMPLE_TEXTURE2D_LOD(_MotionTex, sampler_MotionTex, float2(LoopCoord(x), 0.5), 0).xyz;
                 float3 before = SAMPLE_TEXTURE2D_LOD(_MotionTex, sampler_MotionTex, float2(LoopCoord(x - 0.03), 0.5), 0).xyz;
                 return saturate((length(now - before) / 0.03 - _LightLow) / _LightRange);
+            }
+
+            // Follow-through light: how fast this point itself moves now, compared with the free end over the loop.
+            float FollowLight(float u, float x, float ua)
+            {
+                if (_LivingLight < 0.5 || _LightRange <= 0.0) return 0.0;
+                float speed = length(FollowAt(u, x) - FollowAt(u, x - 0.03)) / 0.03;
+                return saturate((speed - _LightLow * ua) / _LightRange);
             }
 
             // Rotates v by the rotation that has axis * sin = k and cos = c.
@@ -220,7 +257,7 @@ Shader "Custom/LivingStroke_GPU"
                     float sampleTime, envelope, t0, e0, t1, e1;
                     float3 d = Displace(u, timeOffset, amplitude, sampleTime, envelope);
                     animatedPos = IN.positionOS.xyz + d;
-                    glow = LightAt(sampleTime) * saturate(envelope);
+                    glow = _FollowMode > 0.5 ? FollowLight(u, timeOffset, envelope) : LightAt(sampleTime) * saturate(envelope);
 
                     // Tilt the ring with the bend, so the tube stays round and the highlight follows it.
                     float3 T = IN.tangentOS;

@@ -29,6 +29,8 @@ public class GesturePlaybackCPU : MonoBehaviour
     bool pinFar = true;
     Vector3[] shake;   // frame-major, StrokeShaker.Nodes per frame
     int shakeFrames;
+    Vector3[] follow;  // follow-through, frame-major, FollowThrough.Points per frame (null = plain Rope)
+    int followFrames;
     readonly List<Target> targets = new List<Target>();
 
     public void Init(Vector3[] gestureOffsets, float density, float power, int envelopeMode, float speed, float amplitude,
@@ -57,6 +59,12 @@ public class GesturePlaybackCPU : MonoBehaviour
     {
         shake = data;
         shakeFrames = frames;
+    }
+
+    public void SetFollow(Vector3[] data, int frames)
+    {
+        follow = data;
+        followFrames = frames;
     }
 
     public void SetShape(float newDensity, float newPower, int newEnvelopeMode, float newAmplitude, bool newRigid = false)
@@ -133,7 +141,8 @@ public class GesturePlaybackCPU : MonoBehaviour
             if (t.tangents == null || length <= 0f)
             {
                 for (int i = 0; i < t.original.Length; i++)
-                    t.work[i] = t.original[i] + Displacement(offsets, t.u[i], time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar);
+                    t.work[i] = t.original[i] + (follow != null ? SampleFollow(follow, followFrames, t.u[i], time)
+                        : Displacement(offsets, t.u[i], time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar));
                 t.mesh.SetVertices(t.work);
                 continue;
             }
@@ -148,7 +157,7 @@ public class GesturePlaybackCPU : MonoBehaviour
                 {
                     lastU = t.u[i];
                     RingMotion(offsets, lastU, time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar,
-                               length, t.tangents[i], out d, out k, out c);
+                               length, t.tangents[i], out d, out k, out c, follow, followFrames);
                 }
                 t.work[i] = t.original[i] - t.fromCenter[i] + d + Tilt(t.fromCenter[i], k, c);
                 t.workNormals[i] = Tilt(t.normals[i], k, c);
@@ -161,20 +170,37 @@ public class GesturePlaybackCPU : MonoBehaviour
     // Same as the shader: where the centerline point at u moves, and the tilt (axis * sin = k, cos = c) of its ring.
     public static void RingMotion(Vector3[] offsets, float u, float time, float density, float power, int envelopeMode,
                                   float amplitude, bool pingPong, float grabU, bool pinFar, float length, Vector3 tangent,
-                                  out Vector3 d, out Vector3 k, out float c)
+                                  out Vector3 d, out Vector3 k, out float c, Vector3[] follow = null, int followFrames = 0)
     {
-        d = Displacement(offsets, u, time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar);
+        System.Func<float, Vector3> at = uu => follow != null ? SampleFollow(follow, followFrames, uu, time)
+            : Displacement(offsets, uu, time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar);
+        d = at(u);
         k = Vector3.zero;
         c = 1f;
         if (length <= 0f || tangent.sqrMagnitude <= 0.5f) return;
         float u0 = Mathf.Max(u - 0.02f, 0f), u1 = Mathf.Min(u + 0.02f, 1f);
-        Vector3 slope = (Displacement(offsets, u1, time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar)
-                       - Displacement(offsets, u0, time, density, power, envelopeMode, amplitude, pingPong, grabU, pinFar))
-                       / ((u1 - u0) * length);
+        Vector3 slope = (at(u1) - at(u0)) / ((u1 - u0) * length);
         float along = Vector3.Dot(slope, tangent);
         Vector3 bent = (tangent * Mathf.Max(1f + along, 0.25f) + (slope - tangent * along)).normalized;
         k = Vector3.Cross(tangent, bent);
         c = Vector3.Dot(tangent, bent);
+    }
+
+    // Same as the shader's FollowAt: bilinear between points (clamped) and moments (wrapping), meters.
+    public static Vector3 SampleFollow(Vector3[] data, int frames, float u, float time)
+    {
+        int points = FollowThrough.Points;
+        float px = Mathf.Clamp01(u) * (points - 1);
+        int x0 = Mathf.Min(Mathf.FloorToInt(px), points - 2);
+        float fx = px - x0;
+        float py = (time - Mathf.Floor(time)) * frames;
+        int y0 = Mathf.FloorToInt(py);
+        float fy = py - y0;
+        int ya = ((y0 % frames) + frames) % frames;
+        int yb = (ya + 1) % frames;
+        Vector3 a = Vector3.Lerp(data[ya * points + x0], data[ya * points + x0 + 1], fx);
+        Vector3 b = Vector3.Lerp(data[yb * points + x0], data[yb * points + x0 + 1], fx);
+        return Vector3.Lerp(a, b, fy);
     }
 
     public static Vector3 Tilt(Vector3 v, Vector3 k, float c)
