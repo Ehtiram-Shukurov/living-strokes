@@ -435,6 +435,8 @@ public class GestureRecorder : MonoBehaviour
 
     List<Quaternion> takeRotations;
     bool groupMode;   // true while several strokes share one movement
+    bool picked;      // true while changing strokes picked with grip: B deletes them
+    bool deleteAsked;
 
     // Gives every stroke the recorded movement. In a group, strokes farther from where the hand started play it later,
     // so the movement travels through the group like a wave.
@@ -478,11 +480,18 @@ public class GestureRecorder : MonoBehaviour
             if (canFlip) hints.Add(GuideHint.StickLR(groupMode ? "Flip still ends" : "Move the dot"));
             hints.Add(GuideHint.StickUD("Speed"));
             hints.Add(GuideHint.A("More"));
+            if (picked) hints.Add(GuideHint.B("Delete"));
             hints.Add(GuideHint.Trigger("Save"));
             hints.Add(GuideHint.Grip("Record again"));
             Say(step, "Style: " + GesturePlayback.ModeTitle(motionMode), body, hints.ToArray());
-            yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.A | Btn.Up | Btn.Down | (canFlip ? Btn.Left | Btn.Right : Btn.None));
+            yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.A | Btn.Up | Btn.Down | (canFlip ? Btn.Left | Btn.Right : Btn.None) |
+                                 (picked ? Btn.B : Btn.None));
             if (Aborted) break;
+            if (pressed == Btn.B)
+            {
+                deleteAsked = true;
+                break;
+            }
             if (pressed == Btn.A)
             {
                 yield return MoreMenu(group);
@@ -597,6 +606,8 @@ public class GestureRecorder : MonoBehaviour
         currentStroke = strokes[0];
         var before = strokes.ConvertAll(MotionState.Capture);
         bool changed = false;
+        picked = true;
+        deleteAsked = false;
 
         var single = strokes.Count == 1 ? strokes[0].GetComponent<GesturePlayback>() : null;
         float keptLag = feelLag, keptSwing = feelSwing, keptSettle = feelSettle, keptStretch = feelStretch;
@@ -621,8 +632,9 @@ public class GestureRecorder : MonoBehaviour
         else
         {
             groupMode = true;
-            yield return RecordHold(false);
-            if (!Aborted && recordedPositions != null)
+            yield return RecordHold(false, true);
+            if (!Aborted && recordedPositions == null && pressed == Btn.B) deleteAsked = true;
+            else if (!Aborted && recordedPositions != null)
             {
                 var group = ApplyTake(strokes);
                 changed = true;
@@ -631,7 +643,14 @@ public class GestureRecorder : MonoBehaviour
             else if (!Aborted) Toast("Group cancelled");
         }
         var drawingForUndo = GetComponent<VRDrawing>();
-        if (changed && drawingForUndo != null) drawingForUndo.RememberMotion(before);
+        if (deleteAsked && !Aborted && drawingForUndo != null)
+        {
+            yield return DoubleHaptic();
+            drawingForUndo.ClearSelection();
+            drawingForUndo.DeleteStrokes(strokes, before);
+        }
+        else if (changed && drawingForUndo != null) drawingForUndo.RememberMotion(before);
+        picked = false;
         while (AnyHeld()) yield return null;
         groupMode = false;
         var drawing = GetComponent<VRDrawing>();
@@ -712,7 +731,7 @@ public class GestureRecorder : MonoBehaviour
     // movement. Pulse holds the stroke at the point nearest your hand when you start.
     // firstTake: Grip keeps the stroke still, B deletes it, A reuses the last saved movement. Otherwise Grip goes back to the style screen.
     // Sets recordedPositions and recordedRotations; recordedPositions is null if no movement was recorded.
-    IEnumerator RecordHold(bool firstTake)
+    IEnumerator RecordHold(bool firstTake, bool canDelete = false)
     {
         recordedPositions = null;
         recordedRotations = null;
@@ -720,9 +739,12 @@ public class GestureRecorder : MonoBehaviour
         {
             ShowStillDot(!groupMode && motionMode == StrokeMotionMode.Rope);
             bool canReuse = firstTake && lastPositions != null;
-            if (groupMode)
+            if (canDelete)
+                Say("PICKED", "Hold the trigger and move", "One movement for what you picked, starting where you begin.",
+                    GuideHint.Trigger("Hold and move"), GuideHint.Grip("Cancel"), GuideHint.B("Delete"));
+            else if (groupMode)
                 Say("GROUP", "Hold the trigger and move", "One movement for all of them, starting where you begin.",
-                    GuideHint.Trigger("Hold and move"), GuideHint.Grip(firstTake ? "Cancel" : "Back"));
+                    GuideHint.Trigger("Hold and move"), GuideHint.Grip("Back"));
             else if (canReuse)
                 Say("STEP 1 OF 2", "Hold the trigger and move", "Show the stroke how to move.",
                     GuideHint.Trigger("Hold and move"), GuideHint.A("Same as last"), GuideHint.Grip("Keep still"), GuideHint.B("Delete"));
@@ -732,7 +754,7 @@ public class GestureRecorder : MonoBehaviour
             else
                 Say("STEP 1 OF 2", "Hold the trigger and move", "Show the stroke its new movement.",
                     GuideHint.Trigger("Hold and move"), GuideHint.Grip("Back"));
-            Btn allowed = firstTake ? Btn.Trigger | Btn.Grip | Btn.B : Btn.Trigger | Btn.Grip;
+            Btn allowed = firstTake || canDelete ? Btn.Trigger | Btn.Grip | Btn.B : Btn.Trigger | Btn.Grip;
             if (canReuse) allowed |= Btn.A;
             yield return WaitFor(allowed);
             if (Aborted || pressed != Btn.Trigger) yield break;

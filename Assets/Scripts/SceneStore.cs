@@ -38,6 +38,8 @@ public static class SceneStore
 
     public static string Folder { get { return Path.Combine(Application.persistentDataPath, "scenes"); } }
     public static string AutosavePath { get { return Path.Combine(Folder, "autosave.json"); } }
+    // The drawing that Delete All or Load replaced, for undo.
+    public static string UndoPath { get { return Path.Combine(Folder, "before_replace.json"); } }
 
     public static string NewPath()
     {
@@ -52,6 +54,19 @@ public static class SceneStore
         if (files.Length == 0) return null;
         Array.Sort(files, StringComparer.Ordinal);
         return files[files.Length - 1];
+    }
+
+    // Call when the app starts: turns last time's autosave into a dated save, so it can be loaded like any other and the
+    // next autosave does not overwrite it. Returns the new file, or null if there was nothing to keep.
+    public static string KeepAutosave(string autosave = null)
+    {
+        autosave = autosave ?? AutosavePath;
+        if (!File.Exists(autosave)) return null;
+        string kept = Path.Combine(Path.GetDirectoryName(autosave),
+                                   "scene_" + File.GetLastWriteTime(autosave).ToString("yyyyMMdd_HHmmss") + "_auto.json");
+        if (File.Exists(kept)) return null;
+        File.Move(autosave, kept);
+        return kept;
     }
 
     // space: the drawing's parent (positions are stored relative to it), or null for world space.

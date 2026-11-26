@@ -313,6 +313,90 @@ public class GestureRecorderSelfTest : MonoBehaviour
         Destroy(b);
     }
 
+    // Nothing is lost by accident: a picked stroke, Delete All and Load can all be undone, and last time's autosave is kept.
+    IEnumerator CheckDeleteAndRecover(Material mat)
+    {
+        var drawing = recorder.GetComponent<VRDrawing>();
+        var moving = StrokeFactory.Build("SelfTestKeepA", mat, 60, 0.3f, 0.01f, null, new Vector3(0f, 3.6f, 1.5f));
+        moving.AddComponent<GesturePlayback>().Init(Flick(), StrokeMotionMode.Rope, 1.5f);
+        var still = StrokeFactory.Build("SelfTestKeepB", mat, 60, 0.3f, 0.01f, null, new Vector3(0.7f, 3.6f, 1.5f));
+        string two = System.IO.Path.Combine(Application.temporaryCachePath, "selftest_two.json");
+        string one = System.IO.Path.Combine(Application.temporaryCachePath, "selftest_one.json");
+        SceneStore.Save(new System.Collections.Generic.List<GameObject> { moving, still }, drawing.artworkParent, two);
+        SceneStore.Save(new System.Collections.Generic.List<GameObject> { still }, drawing.artworkParent, one);
+        Destroy(moving);
+        Destroy(still);
+        yield return null;
+        drawing.LoadScene(two);
+        yield return null;
+        Check(drawing.Strokes.Count == 2, "two strokes to work with (" + drawing.Strokes.Count + ")");
+        if (drawing.Strokes.Count != 2) yield break;
+
+        System.Func<GameObject, Vector3> middle = s => s.transform.TransformPoint(s.GetComponent<StrokeInfo>().centerline[10]);
+        var a = drawing.Strokes[0];
+        var b = drawing.Strokes[1];
+
+        // Pick the moving stroke and delete it.
+        drawing.SelectNear(middle(a));
+        yield return null;
+        yield return WaitTitle("Style: Rope");
+        yield return Press(B);
+        yield return new WaitForSeconds(1.2f);
+        Check(!recorder.IsRecording && !a.activeSelf && drawing.Strokes.Count == 1, "B deletes the picked moving stroke only");
+        drawing.UndoLast();
+        yield return null;
+        Check(a != null && a.activeSelf && drawing.Strokes.Count == 2 && drawing.Strokes[0] == a && a.GetComponent<GesturePlayback>() != null,
+              "B brings the deleted stroke back, still moving");
+
+        // Pick the still stroke and delete it from the record screen.
+        drawing.SelectNear(middle(b));
+        yield return null;
+        yield return WaitTitle("Hold the trigger and move");
+        yield return Press(B);
+        yield return new WaitForSeconds(1.2f);
+        Check(!recorder.IsRecording && !b.activeSelf && drawing.Strokes.Count == 1, "B deletes a picked still stroke");
+        drawing.UndoLast();
+        yield return null;
+        Check(b.activeSelf && drawing.Strokes.Count == 2, "and brings it back");
+
+        // Delete All, then B.
+        drawing.DeleteAll();
+        yield return null;
+        Check(drawing.Strokes.Count == 0, "Delete All clears the drawing");
+        drawing.UndoLast();
+        yield return null;
+        int moves = 0;
+        foreach (var s in drawing.Strokes) if (s.GetComponent<GesturePlayback>() != null) moves++;
+        Check(drawing.Strokes.Count == 2 && moves == 1, "B after Delete All brings the drawing and its movement back");
+
+        // Load over a drawing, then B.
+        drawing.LoadScene(one);
+        yield return null;
+        Check(drawing.Strokes.Count == 1, "loading replaces the drawing");
+        drawing.UndoLast();
+        yield return null;
+        Check(drawing.Strokes.Count == 2, "B after loading brings the replaced drawing back");
+
+        // Last time's autosave becomes a dated save that loading can find.
+        string folder = System.IO.Path.Combine(Application.temporaryCachePath, "selftest_autosave");
+        if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true);
+        System.IO.Directory.CreateDirectory(folder);
+        string auto = System.IO.Path.Combine(folder, "autosave.json");
+        System.IO.File.Copy(two, auto);
+        string kept = SceneStore.KeepAutosave(auto);
+        Check(kept != null && System.IO.File.Exists(kept) && !System.IO.File.Exists(auto)
+              && System.IO.Path.GetFileName(kept).StartsWith("scene_"), "last time's autosave is kept as a save");
+
+        drawing.RefreshGuide();
+        Check(GuidePanel.Instance.CurrentBody.Contains("save"), "the ready screen says how to save and load");
+
+        drawing.DeleteAll();
+        System.IO.Directory.Delete(folder, true);
+        System.IO.File.Delete(two);
+        System.IO.File.Delete(one);
+        yield return null;
+    }
+
     // A recorded take is saved with what the controller really tracked, and copies are not saved again.
     IEnumerator CheckExport(Material mat)
     {
@@ -890,6 +974,7 @@ public class GestureRecorderSelfTest : MonoBehaviour
         CheckLight(mat);
         CheckFollowThrough(mat);
         yield return CheckSaveLoad(mat);
+        yield return CheckDeleteAndRecover(mat);
         CheckBending(mat);
         yield return CheckGlitches(stroke, circle);
 

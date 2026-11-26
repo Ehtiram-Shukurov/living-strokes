@@ -70,6 +70,7 @@ public class VRDrawing : MonoBehaviour
     {
         rightController = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
         recorder = GetComponent<GestureRecorder>();
+        SceneStore.KeepAutosave();
         if (recorder == null || recorder.useGuidePanel)
             GuidePanel.Create();
         RefreshGuide();
@@ -240,30 +241,107 @@ public class VRDrawing : MonoBehaviour
         RefreshGuide();
     }
 
-    // Motion changes made to strokes that already existed, newest last. Each remembers how many strokes had been drawn,
-    // so B undoes things in the order they happened.
-    class MotionChange { public int drawn; public List<MotionState> before; }
-    readonly List<MotionChange> motionChanges = new List<MotionChange>();
+    // What B can undo, newest last: a motion change to strokes that already existed, or strokes deleted by picking them
+    // (hidden until the undo list forgets them). Each remembers how many strokes had been drawn, so B undoes things in
+    // the order they happened. Delete All and Load keep the replaced drawing in a file, which B brings back once nothing
+    // newer is left to undo.
+    class Change
+    {
+        public int drawn;
+        public List<MotionState> before;
+        public List<GameObject> deleted;
+        public List<int> at;             // where each deleted stroke was in the list (-1 = not in it)
+    }
+    readonly List<Change> changes = new List<Change>();
+    readonly HashSet<GameObject> fromReplace = new HashSet<GameObject>();   // strokes the last Load brought in
+    bool canRestore;
     int drawn;
+
+    public IReadOnlyList<GameObject> Strokes { get { Prune(); return strokes; } }
+
+    // Forgets strokes destroyed elsewhere (B right after drawing), so they do not count as still drawn.
+    void Prune() { drawn -= strokes.RemoveAll(s => s == null); }
+
+    void AddChange(Change change)
+    {
+        change.drawn = drawn;
+        changes.Add(change);
+        if (changes.Count <= 20) return;
+        Discard(changes[0]);
+        changes.RemoveAt(0);
+    }
+
+    static void Discard(Change change)
+    {
+        if (change.deleted == null) return;
+        foreach (var s in change.deleted) if (s != null) Destroy(s);
+    }
+
+    void ForgetChanges()
+    {
+        foreach (var c in changes) Discard(c);
+        changes.Clear();
+        drawn = 0;
+    }
 
     public void RememberMotion(List<MotionState> before)
     {
-        motionChanges.Add(new MotionChange { drawn = drawn, before = before });
-        if (motionChanges.Count > 20) motionChanges.RemoveAt(0);
+        Prune();
+        AddChange(new Change { before = before });
+    }
+
+    // Deletes picked strokes. 'before' is how they moved when they were picked, so undo brings that back too.
+    public void DeleteStrokes(List<GameObject> list, List<MotionState> before)
+    {
+        Prune();
+        if (before != null) foreach (var state in before) state.Restore();
+        var change = new Change { deleted = new List<GameObject>(), at = new List<int>() };
+        foreach (var s in list)
+            if (s != null) change.deleted.Add(s);
+        change.deleted.Sort((x, y) => strokes.IndexOf(x).CompareTo(strokes.IndexOf(y)));
+        foreach (var s in change.deleted) change.at.Add(strokes.IndexOf(s));
+        foreach (var s in change.deleted)
+        {
+            strokes.Remove(s);
+            s.SetActive(false);
+        }
+        AddChange(change);
+        Toast(change.deleted.Count == 1 ? "Deleted. B brings it back" : "Deleted " + change.deleted.Count + ". B brings them back");
+        RefreshGuide();
     }
 
     public void UndoLast()
     {
-        int last_ = motionChanges.Count - 1;
-        if (last_ >= 0 && motionChanges[last_].drawn >= drawn)
+        Prune();
+        int top = changes.Count - 1;
+        if (top >= 0 && changes[top].drawn >= drawn)
         {
-            foreach (var state in motionChanges[last_].before) state.Restore();
-            motionChanges.RemoveAt(last_);
-            Toast("Undid the last motion change");
+            var change = changes[top];
+            changes.RemoveAt(top);
+            if (change.deleted != null)
+            {
+                for (int i = 0; i < change.deleted.Count; i++)
+                {
+                    var s = change.deleted[i];
+                    if (s == null) continue;
+                    s.SetActive(true);
+                    if (change.at[i] >= 0) strokes.Insert(Mathf.Min(change.at[i], strokes.Count), s);
+                }
+                Toast("Brought back");
+            }
+            else
+            {
+                foreach (var state in change.before) state.Restore();
+                Toast("Undid the last motion change");
+            }
             RefreshGuide();
             return;
         }
-        strokes.RemoveAll(s => s == null);
+        if (canRestore && strokes.TrueForAll(fromReplace.Contains))
+        {
+            RestoreReplaced();
+            return;
+        }
         if (strokes.Count == 0)
         {
             Toast("Nothing to undo");
@@ -278,12 +356,34 @@ public class VRDrawing : MonoBehaviour
         RefreshGuide();
     }
 
+    // Writes the current drawing aside before it is thrown away. Nothing is destroyed if the write fails.
+    void KeepForUndo()
+    {
+        Prune();
+        if (strokes.Count == 0) return;
+        SceneStore.Save(strokes, artworkParent, SceneStore.UndoPath);
+        canRestore = true;
+    }
+
+    void RestoreReplaced()
+    {
+        canRestore = false;
+        foreach (var s in strokes) if (s != null) Destroy(s);
+        strokes.Clear();
+        fromReplace.Clear();
+        ForgetChanges();
+        strokes.AddRange(SceneStore.Load(SceneStore.UndoPath, artworkParent, paintMaterial));
+        strokeCount = strokes.Count;
+        Toast("Brought your drawing back");
+        RefreshGuide();
+    }
+
     // Shows the idle screen (color, size, stroke count, what the buttons do).
     public void RefreshGuide()
     {
         if (recorder != null && !recorder.useGuidePanel) return;
         var g = GuidePanel.Create();
-        strokes.RemoveAll(s => s == null);
+        Prune();
         g.ShowIdle(brushColor, brushWidth, strokes.Count, isMenuOpen);
     }
 
@@ -337,6 +437,7 @@ public class VRDrawing : MonoBehaviour
         if (artworkParent != null)
             currentStrokeObj.transform.SetParent(artworkParent, false);
         strokes.Add(currentStrokeObj);
+        Prune();
 
         var body = new GameObject("Body", typeof(MeshFilter), typeof(MeshRenderer));
         body.transform.SetParent(currentStrokeObj.transform, false);
@@ -417,24 +518,24 @@ public class VRDrawing : MonoBehaviour
 
     public string SaveScene(string path = null)
     {
-        strokes.RemoveAll(s => s == null);
+        Prune();
         path = path ?? SceneStore.NewPath();
         int n = SceneStore.Save(strokes, artworkParent, path);
         Toast("Saved " + n + (n == 1 ? " stroke" : " strokes"));
         return path;
     }
 
-    // Replaces the drawing with a saved one. The current drawing is saved to the autosave file first.
+    // Replaces the drawing with a saved one. B brings the replaced drawing back.
     public int LoadScene(string path)
     {
         if (path == null) { Toast("No saved scene yet"); return 0; }
-        strokes.RemoveAll(s => s == null);
-        if (strokes.Count > 0) SceneStore.Save(strokes, artworkParent, SceneStore.AutosavePath);
+        KeepForUndo();
+        var loaded = SceneStore.Load(path, artworkParent, paintMaterial);
         foreach (var s in strokes) if (s != null) Destroy(s);
         strokes.Clear();
-        drawn = 0;
-        motionChanges.Clear();
-        var loaded = SceneStore.Load(path, artworkParent, paintMaterial);
+        ForgetChanges();
+        fromReplace.Clear();
+        fromReplace.UnionWith(loaded);
         strokes.AddRange(loaded);
         strokeCount = strokes.Count;
         Toast("Loaded " + loaded.Count + (loaded.Count == 1 ? " stroke" : " strokes"));
@@ -447,7 +548,7 @@ public class VRDrawing : MonoBehaviour
     // Keeps the drawing if the app is closed or the headset is taken off.
     void OnApplicationPause(bool paused)
     {
-        strokes.RemoveAll(s => s == null);
+        Prune();
         if (paused && strokes.Count > 0) SceneStore.Save(strokes, artworkParent, SceneStore.AutosavePath);
     }
 
@@ -456,13 +557,15 @@ public class VRDrawing : MonoBehaviour
     public void DeleteAll()
     {
         if (artworkParent == null) return;
+        KeepForUndo();
         foreach (Transform child in artworkParent)
             Destroy(child.gameObject);
+        foreach (var s in strokes) if (s != null) Destroy(s);
         strokes.Clear();
         strokeCount = 0;
-        drawn = 0;
-        motionChanges.Clear();
-        Toast("Cleared all strokes");
+        ForgetChanges();
+        fromReplace.Clear();
+        Toast(canRestore ? "Cleared. B brings it back" : "Cleared all strokes");
         RefreshGuide();
     }
 

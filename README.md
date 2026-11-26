@@ -50,13 +50,13 @@ Right controller. The same buttons mean the same thing everywhere.
 
 Strokes have a soft glow (Glow Shell on VRDrawing).
 
-Hold grip and touch one moving stroke to change it later without recording again; grip there records a new movement. B (while drawing) undoes the last motion change before it undoes strokes.
+Hold grip and touch one moving stroke to change it later without recording again; grip there records a new movement. B there deletes what you picked. B (while drawing) undoes the last motion change or deletion before it undoes strokes.
 
 Hold grip and touch strokes to select several (they turn lighter), then let go and perform one movement: all of them get it, starting with the ones nearest where your hand began, so it travels through them like a wave. For a group, More also has Paint: sweep through the strokes with the trigger held to set the order they move in, or switch to Amount (stick left/right) and touch strokes to make them follow more or less.
 
 Left hand menu (look at your left palm): passthrough toggle and delete all.
 Right thumbstick click: travelling light on or off (parts of a stroke brighten while they play a fast part of your movement).
-Left controller X saves the drawing (with all movements). Y twice loads the last save; the current drawing is kept in an autosave first. The drawing is also autosaved when the app is paused or closed.
+Left controller X saves the drawing (with all movements). Y twice loads the last save. The drawing is also autosaved when the app is paused or closed, and the next time you start the app that autosave counts as your last save. After Delete All or a load, B brings the previous drawing back.
 Left thumbstick click: photo mode, hides the instruction panel and the brush dot for screenshots and videos.
 
 ---
