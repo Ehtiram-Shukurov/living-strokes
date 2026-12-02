@@ -18,7 +18,7 @@ Shader "Custom/LivingStroke_GPU"
         _Amplitude ("Gesture Amplitude", Float) = 1.0
         // Delay shape along the stroke. 1 = linear. Above 1 = delay grows toward the end.
         _DelayPower ("Delay Power", Float) = 1.0
-        // 0 = ends move at half strength. 1 = both ends stay still. 2 = no envelope.
+        // 0 = ends move at three quarters strength. 1 = both ends stay still. 2 = no envelope.
         // 3 = rope anchored at the stroke start. 4 = rope anchored at the stroke end.
         // 5 = rope on a closed shape (the join stays still, the opposite side moves fully).
         _EnvelopeMode ("Envelope Mode", Float) = 0.0
@@ -125,6 +125,7 @@ Shader "Custom/LivingStroke_GPU"
             SAMPLER(sampler_FollowTex);
 
             float _LivingLight;   // global switch for all strokes
+            float _HideGlow;      // global: 1 turns every glow shell off (menu)
 
             float3 RotateByQuat(float4 q, float3 v)
             {
@@ -192,7 +193,7 @@ Shader "Custom/LivingStroke_GPU"
 
                 float4 rawOffset = SAMPLE_TEXTURE2D_LOD(_MotionTex, sampler_MotionTex, float2(samplePoint, 0.5), 0);
 
-                float envelopeHalf = 0.5 + sin(u * 3.14159) * 0.5;
+                float envelopeHalf = 0.75 + sin(u * 3.14159) * 0.25;
                 float envelopeAnchored = sin(u * 3.14159);
                 // Rope (3, 4, 5): zero at the anchor, growing to full at the free end.
                 envelope = _EnvelopeMode > 5.5 ? (_PinFar > 0.5 ? 1.0 - ua : 1.0)
@@ -341,7 +342,7 @@ Shader "Custom/LivingStroke_GPU"
                 OUT.uv = IN.uv;
                 OUT.glow = 0.0;
                 OUT.normalWS = float3(0, 1, 0);
-                if (_Shell > 0.5)
+                if (_Shell > 0.5 && _HideGlow < 0.5)
                 {
                     float3 animatedPos, normalOS;
                     float glow;

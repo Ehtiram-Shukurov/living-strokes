@@ -30,6 +30,8 @@ public class BenchmarkRunner : MonoBehaviour
     public int[] strokeCounts = { 10, 25, 50, 100, 200 };
     public StrokeMotionMode mode = StrokeMotionMode.Rope;
     public bool includeCpuBaseline = true;
+    [Tooltip("On: strokes look and move like in the app (glow shell on, Medium bounce). Off: plain Rope, no glow.")]
+    public bool likeTheApp = true;
     public float warmupSeconds = 5f;
     public float measureSeconds = 30f;
     [Tooltip("Centerline points per stroke (the tube has 8 vertices per point). Check a real stroke and match it.")]
@@ -136,12 +138,14 @@ public class BenchmarkRunner : MonoBehaviour
             "points_per_stroke=" + pointsPerStroke + "\n" +
             "warmup_s=" + warmupSeconds + "\nmeasure_s=" + measureSeconds + "\n" +
             "budget_ms=" + budgetMs + "\n" +
-            "lighting=true\nrope_delay=" + GesturePlayback.RopeDelay.ToString(ci) + "\n");
+            "lighting=true\nlike_the_app=" + likeTheApp + "\nrope_delay=" + GesturePlayback.RopeDelay.ToString(ci) + "\n");
 
         // Same settings every run, whatever was used in the app before.
         GesturePlayback.Lighting = true;
         GesturePlayback.Variation = 0f;
-        GesturePlayback.FollowLag = GesturePlayback.FollowSwing = GesturePlayback.FollowSettle = GesturePlayback.FollowStretch = 0f;   // plain Rope
+        GesturePlayback.FollowLag = likeTheApp ? 0.1f : 0f;          // Medium bounce is the app's default
+        GesturePlayback.FollowSwing = likeTheApp ? 0.6f : 0f;
+        GesturePlayback.FollowSettle = GesturePlayback.FollowStretch = 0f;
         GesturePlayback.ExportOnInit = false;
         float lightBefore = Shader.GetGlobalFloat("_LivingLight");
 
@@ -230,6 +234,7 @@ public class BenchmarkRunner : MonoBehaviour
             int cx = i % cols, cy = i / cols;
             Vector3 local = new Vector3((cx - (cols - 1) * 0.5f) * sx, (cy - (rows - 1) * 0.5f) * sy, 0f);
             var stroke = StrokeFactory.Build("Stroke" + i, mat, pointsPerStroke, strokeLength, halfWidth, strokesRoot.transform, local);
+            foreach (var r in stroke.GetComponentsInChildren<MeshRenderer>()) r.material.SetFloat("_Shell", likeTheApp ? 1f : 0f);
             var playback = stroke.AddComponent<GesturePlayback>();
             var path = SyntheticGestures.Generate(i, 200, 0.2f);
             playback.Init(path, mode, 3f);

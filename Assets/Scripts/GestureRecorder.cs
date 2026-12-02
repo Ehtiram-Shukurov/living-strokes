@@ -44,9 +44,7 @@ public class GestureRecorder : MonoBehaviour
     public float pulseTiltGain = 1f;
     [Tooltip("Pulse: 1 = the stroke turns as much as you twisted your wrist. 0 = ignore wrist twist.")]
     public float pulseTwistGain = 1f;
-    [Tooltip("Wave: meters of stroke per full copy of the movement.")]
-    public float waveWavelength = 0.5f;
-    [Tooltip("Wave: off = stroke ends move at half strength. On = ends stay still.")]
+    [Tooltip("Wave: off = stroke ends move at three quarters strength. On = ends stay still.")]
     public bool anchoredEnds = false;
     [Tooltip("Simple lighting so strokes look solid. Off = flat color.")]
     public bool lighting = true;
@@ -129,7 +127,6 @@ public class GestureRecorder : MonoBehaviour
         GesturePlayback.RopeAnchorAtStart = ropeAnchorAtStart;
         GesturePlayback.TiltGain = pulseTiltGain;
         GesturePlayback.TwistGain = pulseTwistGain;
-        GesturePlayback.WaveWavelength = waveWavelength;
         GesturePlayback.AnchoredEnds = anchoredEnds;
         GesturePlayback.Lighting = lighting;
         GesturePlayback.Amplitude = amplitude;
@@ -221,6 +218,17 @@ public class GestureRecorder : MonoBehaviour
         Haptic(0.8f, 0.08f);
         yield return new WaitForSeconds(0.1f);
         Haptic(0.8f, 0.08f);
+    }
+
+    // The style screen: all styles side by side.
+    void SayStyles(string body, params GuideHint[] hints)
+    {
+        var names = new string[GesturePlayback.Styles.Length];
+        for (int i = 0; i < names.Length; i++) names[i] = GesturePlayback.ModeTitle(GesturePlayback.Styles[i]);
+        int at = Mathf.Max(0, System.Array.IndexOf(GesturePlayback.Styles, motionMode));
+        var g = G;
+        if (g != null) g.ShowStyles("How should it move?", names, at, body, hints);
+        else Say("KEEP", "Style: " + names[at], body, hints);
     }
 
     void Say(string step, string title, string body, params GuideHint[] hints)
@@ -350,6 +358,20 @@ public class GestureRecorder : MonoBehaviour
     // A white dot on the end of the stroke that Rope keeps still, so you know which end will not move.
     GameObject stillDot;
     Material stillDotMat;
+    HandPathGhost handPath;
+
+    // While choosing how a stroke moves, draws the path your hand took, with a dot going along it. null = hide.
+    void ShowHandPath(GesturePlayback playback)
+    {
+        if (playback != null && playback.RawPositions == null) playback = null;
+        if (handPath != null && playback != null && handPath.Shows(playback)) return;
+        if (handPath != null) Destroy(handPath.gameObject);
+        handPath = null;
+        if (playback == null) return;
+        var line = new RecordingTrail(playback.gameObject, new Color(0.55f, 0.58f, 0.62f), 0.5f * trailWidth, "HandPathLine");
+        foreach (var p in playback.RawPositions) line.Add(p);
+        handPath = HandPathGhost.Create(playback, line.Destroy);
+    }
 
     void ShowStillDot(bool on)
     {
@@ -391,6 +413,7 @@ public class GestureRecorder : MonoBehaviour
     {
         Now = Stage.Idle;
         RemoveStillDot();
+        ShowHandPath(null);
         IsRecording = false;
         currentStroke = null;
         var drawing = GetComponent<VRDrawing>();
@@ -480,18 +503,15 @@ public class GestureRecorder : MonoBehaviour
             Now = Stage.Adjust;
             var first = group[0];
             ShowStillDot(!groupMode && motionMode == StrokeMotionMode.Rope);
+            ShowHandPath(first);
             bool rope = motionMode == StrokeMotionMode.Rope;
-            string body = GesturePlayback.ModeDescription(motionMode) + "\nOne loop: " + (1f / Mathf.Max(first.Speed, 0.001f)).ToString("0.0") + " s";
-            bool canFlip = rope && group.Exists(p => p != null && !p.IsClosed);   // a ring has no ends to swap
-            var hints = new List<GuideHint>();
-            if (canFlip) hints.Add(GuideHint.StickLR(groupMode ? "Flip still ends" : "Move the dot"));
-            hints.Add(GuideHint.StickUD("Speed"));
-            hints.Add(GuideHint.A("More"));
+            var hints = new List<GuideHint> { GuideHint.StickLR("Style"), GuideHint.StickUD("Speed " + (1f / Mathf.Max(first.Speed, 0.001f)).ToString("0.0") + " s") };
+            if (rope) hints.Add(GuideHint.A("Options"));
             if (picked) hints.Add(GuideHint.B("Delete"));
+            hints.Add(GuideHint.Grip("Redo"));
             hints.Add(GuideHint.Trigger("Keep"));
-            hints.Add(GuideHint.Grip("Record again"));
-            Say(step, "Style: " + GesturePlayback.ModeTitle(motionMode), body, hints.ToArray());
-            yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.A | Btn.Up | Btn.Down | (canFlip ? Btn.Left | Btn.Right : Btn.None) |
+            SayStyles(GesturePlayback.ModeDescription(motionMode) + "\nTeal dot: your hand.", hints.ToArray());
+            yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.Up | Btn.Down | Btn.Left | Btn.Right | (rope ? Btn.A : Btn.None) |
                                  (picked ? Btn.B : Btn.None));
             if (Aborted) break;
             if (pressed == Btn.B)
@@ -501,11 +521,12 @@ public class GestureRecorder : MonoBehaviour
             }
             if (pressed == Btn.A)
             {
-                yield return MoreMenu(group);
+                yield return RopeOptions(group);
             }
             else if (pressed == Btn.Left || pressed == Btn.Right)
             {
-                foreach (var pb in group) if (pb != null) pb.SetAnchor(!pb.AnchorAtStart);
+                motionMode = pressed == Btn.Right ? GesturePlayback.NextMode(motionMode) : GesturePlayback.PreviousMode(motionMode);
+                foreach (var pb in group) if (pb != null) pb.SetMode(motionMode);
             }
             else if (pressed == Btn.Up || pressed == Btn.Down)
             {
@@ -521,6 +542,7 @@ public class GestureRecorder : MonoBehaviour
                 if (recordedPositions != null)
                 {
                     newMovement = true;
+                    ShowHandPath(null);
                     group = ApplyTake(strokes);
                 }
                 else foreach (var pb in group) if (pb != null) pb.ResumeMotion();   // went back: keep the previous movement
@@ -671,38 +693,35 @@ public class GestureRecorder : MonoBehaviour
         }
     }
 
-    IEnumerator MoreMenu(List<GesturePlayback> group)
+    // A on the style screen with Rope: how much it bounces, and which end stays still.
+    IEnumerator RopeOptions(List<GesturePlayback> group)
     {
         int row = 0;
-        while (!Aborted)
+        while (!Aborted && group.Count > 0)
         {
-            bool rope = motionMode == StrokeMotionMode.Rope;
-            if (!rope) row = 0;
-            ShowStillDot(!groupMode && rope);
-
-            string body = (row == 0 ? "> " : "   ") + "Style: " + GesturePlayback.ModeTitle(motionMode);
-            if (rope) body += "\n" + (row == 1 ? "> " : "   ") + "Bounce: " + BounceNames[Bounce];
-            Say("KEEP", row == 0 ? "More: Style" : "More: Bounce", body,
-                GuideHint.StickUD("Pick"), GuideHint.StickLR("Change"), GuideHint.Grip("Back"));
+            ShowStillDot(!groupMode);
+            ShowHandPath(group[0]);
+            bool canFlip = group.Exists(p => p != null && !p.IsClosed);   // a ring has no ends to swap
+            if (!canFlip) row = 0;
+            var labels = canFlip ? new[] { "Bounce", "Still end" } : new[] { "Bounce" };
+            var values = canFlip ? new[] { BounceNames[Bounce], group[0].AnchorAtStart ? "Where you began" : "Other end" } : new[] { BounceNames[Bounce] };
+            var g = G;
+            if (g != null)
+                g.ShowList("Rope options", labels, values, row, "", GuideHint.StickUD("Pick"), GuideHint.StickLR("Change"), GuideHint.Grip("Back"));
             yield return WaitFor(Btn.Trigger | Btn.Grip | Btn.A | Btn.Up | Btn.Down | Btn.Left | Btn.Right);
             if (Aborted) yield break;
             if (pressed == Btn.Up || pressed == Btn.Down)
             {
-                if (rope) row = 1 - row;
+                if (canFlip) row = 1 - row;
             }
             else if (pressed == Btn.Left || pressed == Btn.Right)
             {
-                int dir = pressed == Btn.Right ? 1 : -1;
-                if (row == 1)
+                if (row == 0)
                 {
-                    Bounce = Bounce + dir;
+                    Bounce = Bounce + (pressed == Btn.Right ? 1 : -1);
                     foreach (var pb in group) if (pb != null) pb.SetFollow(feelLag, feelSwing, feelSettle, feelStretch);
                 }
-                else
-                {
-                    motionMode = dir > 0 ? GesturePlayback.NextMode(motionMode) : GesturePlayback.PreviousMode(motionMode);
-                    foreach (var pb in group) if (pb != null) pb.SetMode(motionMode);
-                }
+                else foreach (var pb in group) if (pb != null) pb.SetAnchor(!pb.AnchorAtStart);
             }
             else yield break;
         }
@@ -720,6 +739,7 @@ public class GestureRecorder : MonoBehaviour
         {
             Now = Stage.Perform;
             ShowStillDot(!groupMode && motionMode == StrokeMotionMode.Rope);
+            ShowHandPath(null);
             bool canReuse = firstTake && lastPositions != null;
             if (canDelete)
                 Say("PERFORM", "Hold the trigger and move", "One movement for what you picked, starting where you begin.",
@@ -820,11 +840,11 @@ class RecordingTrail
     readonly StrokeMeshBuilder builder = new StrokeMeshBuilder { sides = 6, smoothing = 0.3f, minSpacing = 0.004f, taperLength = 0.02f };
     readonly float width;
 
-    public RecordingTrail(GameObject stroke, Color color, float width)
+    public RecordingTrail(GameObject stroke, Color color, float width, string name = "RecordingTrail")
     {
         this.width = width;
-        go = new GameObject("RecordingTrail", typeof(MeshFilter), typeof(MeshRenderer));
-        mesh = new Mesh { name = "RecordingTrail" };
+        go = new GameObject(name, typeof(MeshFilter), typeof(MeshRenderer));
+        mesh = new Mesh { name = name };
         mesh.MarkDynamic();
         go.GetComponent<MeshFilter>().sharedMesh = mesh;
         var source = stroke != null ? stroke.GetComponentInChildren<MeshRenderer>() : null;

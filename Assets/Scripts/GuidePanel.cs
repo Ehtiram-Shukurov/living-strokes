@@ -54,7 +54,13 @@ public class GuidePanel : MonoBehaviour
     CanvasGroup content;
     RectTransform root, swatchRow, hintRow;
     TMP_Text stepText, titleText, bodyText, toastText, swatchText, coachText;
-    Image progressBack, progressFill, coachCard, cardButton;
+    Image progressBack, progressFill, coachCard, cardButton, divider;
+    RectTransform stepRow, tabRow, listRow;
+    readonly List<Image> stepPills = new List<Image>();
+    readonly List<TMP_Text> stepWords = new List<TMP_Text>();
+    readonly List<GameObject> extras = new List<GameObject>();   // style tabs or list rows of the current screen
+    string currentStyle = "", listText = "";
+    TMP_Text footerText;
     TMP_Text cardButtonText;
     CanvasGroup toastGroup;
     readonly List<GameObject> chips = new List<GameObject>();
@@ -85,36 +91,135 @@ public class GuidePanel : MonoBehaviour
     public void Show(string step, string title, string body, params GuideHint[] hints)
     {
         if (title != titleText.text) shownAt = Time.unscaledTime;
-        stepText.text = StepLine(step);
+        ClearScreen();
+        SetStep(step);
         titleText.text = title;
         bodyText.text = body;
+        SetProgress(-1f);
+        BuildChips(hints);
+        divider.gameObject.SetActive(hints != null && hints.Length > 0);
+    }
+
+    // Choosing how a stroke moves: every style side by side, the current one filled.
+    public void ShowStyles(string title, string[] names, int selected, string body, params GuideHint[] hints)
+    {
+        Show("KEEP", title, body, hints);
+        currentStyle = names[selected];
+        Place(bodyText.rectTransform, -214, 90);
+        bodyText.fontSize = 26;
+        float width = (Size.x - 88f - 10f * (names.Length - 1)) / names.Length;
+        for (int i = 0; i < names.Length; i++)
+        {
+            var tab = MakeImage(tabRow, "Tab" + i, i == selected ? Deep : Pill);
+            Anchor(tab.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(0, 1), new Vector2(i * (width + 10f), 0), new Vector2(width, 58));
+            var word = MakeText(tab.rectTransform, "Word", 27, i == selected ? FontStyles.Bold : FontStyles.Normal,
+                                i == selected ? Text : Quiet, TextAlignmentOptions.Center);
+            Stretch(word.rectTransform, 4, 2, 4, 2);
+            word.text = names[i];
+            if (i == selected)
+            {
+                var mark = MakeImage(tab.rectTransform, "Mark", Accent);
+                Anchor(mark.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0.5f, 0.5f), new Vector2(0, 0), new Vector2(width * 0.5f, 6));
+            }
+            extras.Add(tab.gameObject);
+        }
+    }
+
+    // The welcome card: what you do, as three numbered tiles.
+    public void ShowSteps(string title, string body, string[] steps, string key, string label, string other)
+    {
+        ShowCard(title, body, key, label, other);
+        float width = (Size.x - 88f - 16f * (steps.Length - 1)) / steps.Length;
+        for (int i = 0; i < steps.Length; i++)
+        {
+            var tile = MakeImage(tabRow, "Tile" + i, Pill);
+            Anchor(tile.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(0, 1), new Vector2(i * (width + 16f), -44), new Vector2(width, 164));
+            var circle = MakeImage(tile.rectTransform, "Circle", Deep);
+            Anchor(circle.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, -18), new Vector2(46, 46));
+            var number = MakeText(circle.rectTransform, "Number", 26, FontStyles.Bold, Text, TextAlignmentOptions.Center);
+            Stretch(number.rectTransform, 0, 0, 0, 0);
+            number.text = (i + 1).ToString();
+            var words = MakeText(tile.rectTransform, "Words", 25, FontStyles.Normal, Text, TextAlignmentOptions.Top);
+            Anchor(words.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0.5f, 1), new Vector2(0, -78), new Vector2(-20, 78));
+            words.text = steps[i];
+            extras.Add(tile.gameObject);
+        }
+    }
+
+    // A list to move through with the stick: names on the left, what they are set to on the right.
+    public void ShowList(string title, string[] labels, string[] values, int selected, string footer, params GuideHint[] hints)
+    {
+        Show("", title, "", hints);
+        stepText.text = "";
+        Place(titleText.rectTransform, -30, 56);
+        titleText.fontSize = 38;
+        listText = "";
+        const float rowHeight = 41f;
+        for (int i = 0; i < labels.Length; i++)
+        {
+            var row = MakeImage(listRow, "Row" + i, i == selected ? Deep : new Color(1f, 1f, 1f, 0f));
+            Anchor(row.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0.5f, 1), new Vector2(0, -i * rowHeight), new Vector2(0, rowHeight - 3f));
+            var name = MakeText(row.rectTransform, "Name", 27, i == selected ? FontStyles.Bold : FontStyles.Normal, Text, TextAlignmentOptions.MidlineLeft);
+            Stretch(name.rectTransform, 18, 0, 18, 0);
+            name.text = labels[i];
+            var value = MakeText(row.rectTransform, "Value", 25, FontStyles.Normal, values[i] == "Off" ? Quiet : Accent, TextAlignmentOptions.MidlineRight);
+            Stretch(value.rectTransform, 18, 0, 18, 0);
+            value.text = values[i];
+            extras.Add(row.gameObject);
+            listText += labels[i] + (values[i].Length > 0 ? ": " + values[i] : "") + "\n";
+        }
+        footerText.text = footer;
+    }
+
+    // Back to the plain layout.
+    void ClearScreen()
+    {
+        foreach (var e in extras)
+        {
+            if (Application.isPlaying) Destroy(e);
+            else DestroyImmediate(e);   // editor preview only
+        }
+        extras.Clear();
+        currentStyle = listText = footerText.text = "";
+        Place(titleText.rectTransform, -78, 60);
+        titleText.fontSize = 44;
+        Place(bodyText.rectTransform, -150, 150);
         bodyText.fontSize = 29;
         cardButton.gameObject.SetActive(false);
-        SetProgress(-1f);
         swatchRow.gameObject.SetActive(false);
-        BuildChips(hints);
+        divider.gameObject.SetActive(false);
+    }
+
+    static void Place(RectTransform r, float top, float height)
+    {
+        r.anchoredPosition = new Vector2(44, top);
+        r.sizeDelta = new Vector2(-88, height);
+    }
+
+    // Draw, Perform, Keep as three small tabs. Any other word is shown as a label.
+    void SetStep(string step)
+    {
+        int at = System.Array.IndexOf(Steps, step);
+        stepRow.gameObject.SetActive(at >= 0);
+        stepText.text = at >= 0 ? "" : "<color=" + AccentHex + "><b>" + step + "</b></color>";
+        for (int i = 0; i < stepPills.Count; i++)
+        {
+            stepPills[i].color = i == at ? Deep : new Color(1f, 1f, 1f, 0.05f);
+            stepWords[i].color = i == at ? Text : Quiet;
+            stepWords[i].fontStyle = i == at ? FontStyles.Bold : FontStyles.Normal;
+        }
     }
 
     // A card to read: room for more lines, and one wide button for the main choice. other = the second choice.
     public void ShowCard(string title, string body, string key, string label, string other)
     {
         Show("", title, body);
-        bodyText.fontSize = 26;
+        bool long_ = body.Split('\n').Length > 6;
+        Place(titleText.rectTransform, long_ ? -30 : -52, 60);
+        Place(bodyText.rectTransform, long_ ? -96 : -122, 300);
+        bodyText.fontSize = long_ ? 24 : 27;
         cardButton.gameObject.SetActive(true);
         cardButtonText.text = "<b>" + key + "</b>   " + label + "<size=75%><color=" + QuietHex + ">        " + other + "</color></size>";
-    }
-
-    static string StepLine(string step)
-    {
-        if (System.Array.IndexOf(Steps, step) < 0) return "<color=" + AccentHex + ">" + step + "</color>";
-        string line = "";
-        foreach (var s in Steps)
-        {
-            string word = s.Substring(0, 1) + s.Substring(1).ToLowerInvariant();
-            string shown = s == step ? "<color=" + AccentHex + "><b>" + word + "</b></color>" : "<color=" + QuietHex + ">" + word + "</color>";
-            line += (line.Length > 0 ? "<color=" + QuietHex + ">   /   </color>" : "") + shown;
-        }
-        return line;
     }
 
     // Ready to draw: brush colors and size, and what the buttons do.
@@ -122,8 +227,9 @@ public class GuidePanel : MonoBehaviour
     {
         Show("DRAW", "Draw a stroke",
             menuOpen ? "Hand menu open. Look away from your left palm to close it."
-                     : "Squeeze a stroke to pick or drag it.\nLeft hand: X save, Y twice load.\nRight stick click: help.",
-            GuideHint.Trigger("Draw"), GuideHint.Stick("Color / size"), GuideHint.Grip("Pick / drag"), GuideHint.B("Undo"));
+                     : "Draw in the air. It will ask how it should move.",
+            GuideHint.Trigger("Draw"), GuideHint.Stick("Color / size"), GuideHint.Grip("Pick / drag"), GuideHint.B("Undo"),
+            new GuideHint("CLICK STICK", "Menu"));
 
         swatchRow.gameObject.SetActive(true);
         while (dots.Count < colors.Length)
@@ -153,12 +259,10 @@ public class GuidePanel : MonoBehaviour
     // Recording screen with a progress bar. progress is 0 to 1.
     public void ShowRecording(string step, string title, string body, float progress, float secondsLeft)
     {
-        stepText.text = StepLine(step);
+        ClearScreen();
+        SetStep(step);
         titleText.text = title;
         bodyText.text = body;
-        bodyText.fontSize = 29;
-        cardButton.gameObject.SetActive(false);
-        swatchRow.gameObject.SetActive(false);
         SetProgress(progress);
         BuildChipsIfChanged("REC", Mathf.CeilToInt(secondsLeft) + "s left");
     }
@@ -180,7 +284,8 @@ public class GuidePanel : MonoBehaviour
 
     // Current screen title and body. Used by the automated self test.
     public string CurrentTitle { get { return titleText != null ? titleText.text : ""; } }
-    public string CurrentBody { get { return bodyText != null ? bodyText.text : ""; } }
+    public string CurrentBody { get { return listText.Length > 0 ? listText : (bodyText != null ? bodyText.text : ""); } }
+    public string CurrentStyle { get { return currentStyle; } }
 
     public void SetVisible(bool visible) { if (canvas != null) canvas.enabled = visible; }
 
@@ -197,6 +302,8 @@ public class GuidePanel : MonoBehaviour
         rt.localScale = Vector3.one * worldScale;
         root = rt;
 
+        var edge = MakeImage(root, "Edge", new Color(1f, 1f, 1f, 0.13f));
+        Stretch(edge.rectTransform, -3, -3, -3, -3);
         var bg = MakeImage(root, "Background", Card);
         Stretch(bg.rectTransform, 0, 0, 0, 0);
 
@@ -214,6 +321,30 @@ public class GuidePanel : MonoBehaviour
 
         bodyText = MakeText(inner, "Body", 29, FontStyles.Normal, new Color(0.79f, 0.81f, 0.84f), TextAlignmentOptions.TopLeft);
         Anchor(bodyText.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, 1), new Vector2(44, -146), new Vector2(-88, 160));
+
+        stepRow = Holder(inner, "StepTabs");
+        Anchor(stepRow, new Vector2(0, 1), new Vector2(0, 1), new Vector2(0, 1), new Vector2(44, -24), new Vector2(460, 38));
+        for (int i = 0; i < Steps.Length; i++)
+        {
+            var pill = MakeImage(stepRow, "Step" + i, Pill);
+            Anchor(pill.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(0, 1), new Vector2(i * 150f, 0), new Vector2(138, 38));
+            var word = MakeText(pill.rectTransform, "Word", 22, FontStyles.Normal, Quiet, TextAlignmentOptions.Center);
+            Stretch(word.rectTransform, 4, 2, 4, 2);
+            word.text = (i + 1) + "  " + Steps[i].Substring(0, 1) + Steps[i].Substring(1).ToLowerInvariant();
+            stepPills.Add(pill);
+            stepWords.Add(word);
+        }
+
+        tabRow = Holder(inner, "StyleTabs");
+        Anchor(tabRow, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0.5f, 1), new Vector2(0, -142), new Vector2(-88, 60));
+        listRow = Holder(inner, "List");
+        Anchor(listRow, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0.5f, 1), new Vector2(0, -92), new Vector2(-52, 340));
+        footerText = MakeText(inner, "Footer", 23, FontStyles.Normal, Quiet, TextAlignmentOptions.Center);
+        Anchor(footerText.rectTransform, new Vector2(0, 0), new Vector2(1, 0), new Vector2(0.5f, 0), new Vector2(0, 18), new Vector2(-60, 34));
+        divider = MakeImage(inner, "Divider", new Color(1f, 1f, 1f, 0.09f));
+        Anchor(divider.rectTransform, new Vector2(0, 0), new Vector2(1, 0), new Vector2(0.5f, 0), new Vector2(0, 158), new Vector2(-88, 2));
+        divider.sprite = null;
+        divider.gameObject.SetActive(false);
 
         progressBack = MakeImage(inner, "ProgressBack", Pill);
         Anchor(progressBack.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, 1), new Vector2(44, -300), new Vector2(-88, 14));
@@ -256,6 +387,13 @@ public class GuidePanel : MonoBehaviour
         toastGroup.alpha = 0f;
         toastText = MakeText(toastBg.rectTransform, "ToastText", 27, FontStyles.Normal, Text, TextAlignmentOptions.Center);
         Stretch(toastText.rectTransform, 10, 4, 10, 4);
+    }
+
+    static RectTransform Holder(Transform parent, string name)
+    {
+        var r = new GameObject(name, typeof(RectTransform)).GetComponent<RectTransform>();
+        r.SetParent(parent, false);
+        return r;
     }
 
     Image MakeImage(Transform parent, string name, Color color)
@@ -365,7 +503,8 @@ public class GuidePanel : MonoBehaviour
             crt.anchoredPosition = new Vector2(x0 + i * (w + gap), 0f);
 
             var pill = MakeImage(crt, "Key", hints[i].primary ? Deep : Pill);
-            Anchor(pill.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, 0), new Vector2(w, 46));
+            float keyWidth = hints[i].key.Length == 1 ? 46f : w;      // A and B are round, like the buttons
+            Anchor(pill.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, 0), new Vector2(keyWidth, 46));
             var keyText = MakeText(pill.rectTransform, "KeyText", 23, FontStyles.Bold, Text, TextAlignmentOptions.Center);
             keyText.enableAutoSizing = true;
             keyText.fontSizeMin = 13;
@@ -421,7 +560,9 @@ public class GuidePanel : MonoBehaviour
     void Update()
     {
         // A short fade when the screen changes.
-        content.alpha = Mathf.Lerp(0.35f, 1f, Mathf.Clamp01((Time.unscaledTime - shownAt) / 0.18f));
+        float fresh = Mathf.Clamp01((Time.unscaledTime - shownAt) / 0.18f);
+        content.alpha = Mathf.Lerp(0.35f, 1f, fresh);
+        content.transform.localScale = Vector3.one * Mathf.Lerp(0.975f, 1f, fresh);
 
         var left = UnityEngine.XR.InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.LeftHand);
         var right = UnityEngine.XR.InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.RightHand);

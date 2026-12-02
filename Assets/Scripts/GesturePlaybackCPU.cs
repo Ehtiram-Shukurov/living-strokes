@@ -257,7 +257,7 @@ public class GesturePlaybackCPU : MonoBehaviour
             ua = envelopeMode >= 5 ? 1f - Mathf.Abs(2f * u - 1f) : (envelopeMode == 4 ? 1f - u : u);
         }
         delay = Mathf.Pow(Mathf.Max(ua, 0.00001f), power) * density;
-        float half = 0.5f + Mathf.Sin(u * 3.14159f) * 0.5f;
+        float half = 0.75f + Mathf.Sin(u * 3.14159f) * 0.25f;
         float anchored = Mathf.Sin(u * 3.14159f);
         envelope = envelopeMode >= 6 ? (pinFar ? 1f - ua : 1f)
                        : (envelopeMode >= 3 ? ua : (envelopeMode == 2 ? 1f : (envelopeMode == 1 ? anchored : half)));

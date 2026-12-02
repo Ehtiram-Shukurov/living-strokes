@@ -7,11 +7,14 @@ using UnityEngine;
 // Pulse = the stroke stays in place and moves as one solid object. It is held at the point nearest your hand when you start
 //         recording: that point follows your hand and the stroke turns around its own center. Wrist twist turns it too.
 //         It never bends and never leaves its place.
-// Wave  = each part of the stroke plays your movement a little after the part before, so it ripples along the stroke.
+// Wave  = the whole stroke does what your hand did, at about three quarters of its size, with a short lag running along
+//         it (WaveRipple.cs).
+// Jump  = jump rope: both ends stay still and your movement swings the middle, travelling from one end to the other.
 // Lag   = old style, kept only so old data still loads. Not offered in the app.
 // Shake = grab and shake: the point you held moved with your hand and the rest of the stroke swung and settled like a
 //         flexible wire. Recorded by StrokeShaker and played back from a texture.
-public enum StrokeMotionMode { Wave, Pulse, Lag, Rope, Shake }
+// On screen, Pulse is called "Turn" and Wave is called "Follow" (see ModeTitle).
+public enum StrokeMotionMode { Wave, Pulse, Lag, Rope, Shake, Jump }    // saved as numbers: only add at the end
 
 // Loop: the movement repeats (a straight drift from start to end is removed so it joins up).
 // BackAndForth: the movement plays forward then backward, so a sweep keeps its full path.
@@ -26,11 +29,10 @@ public class GesturePlayback : MonoBehaviour
     public static float RopeDelay = 0.2f;        // Rope: cycles of delay from the anchor to the free end
     public static bool RopeAnchorAtStart = true; // Rope: true = the end where you started drawing stays still
     public static bool RopePinFarEnd = true;     // Rope: the end farthest from the grab point stays still
-    public static float WaveWavelength = 0.5f;   // Wave: meters of stroke per full copy of the movement
     public static float TiltGain = 1f;           // Pulse: 1 = the held point moves about as far as your hand did
     public static float TwistGain = 1f;          // Pulse: 1 = the stroke turns as much as you turned your wrist
     public static float MaxTiltDegrees = 70f;
-    public static bool AnchoredEnds = false;     // Wave: false = stroke ends move at half strength, true = ends stay still
+    public static bool AnchoredEnds = false;     // Wave: false = stroke ends move at three quarters strength, true = ends stay still
     public static bool Lighting = false;
     public static bool UseCpuBaseline = false;   // true = same math on the CPU, for the performance comparison
     public static float Amplitude = 0.1f;        // meters, used only when FaithfulScale is off
@@ -53,7 +55,12 @@ public class GesturePlayback : MonoBehaviour
     public const float MaxAmplitude = 0.6f;
 
     // The styles the app offers, in the order the thumbstick cycles through them.
-    public static readonly StrokeMotionMode[] Styles = { StrokeMotionMode.Rope, StrokeMotionMode.Pulse, StrokeMotionMode.Wave };
+    public static readonly StrokeMotionMode[] Styles = { StrokeMotionMode.Rope, StrokeMotionMode.Pulse, StrokeMotionMode.Wave, StrokeMotionMode.Jump };
+
+    // How much of the hand's movement Wave and Jump rope use, so a big movement does not throw the stroke around.
+    public const float WaveShare = 0.75f;    // Wave: three quarters of the hand
+    public const float WaveReach = 0.8f;     // Wave: and never much more than this part of the stroke's size
+    public const float JumpReach = 0.5f;     // Jump rope: the middle swings at most this part of the stroke's size
 
     public StrokeMotionMode Mode { get; private set; }
     public Vector3[] Offsets { get; private set; }       // detrended gesture divided by MaxDeviation (the motion texture)
@@ -104,6 +111,7 @@ public class GesturePlayback : MonoBehaviour
     float followLoopSeconds, followLightLow, followLightRange;
     float[] followThin;   // stretch per point per frame (null = no stretch)
     public bool HasFollow { get { return followData != null; } }
+    public bool WaveGlides { get { return waveMove != null && waveMove.seconds > waveMove.recorded; } }
     public float Lag { get; private set; }
     public float Swing { get; private set; }
     public float Settle { get; private set; }
@@ -111,6 +119,23 @@ public class GesturePlayback : MonoBehaviour
     // How strongly this stroke follows its movement (Rope and Wave). 1 = as recorded. Set by painting in a group.
     public float Amount { get; private set; } = 1f;
     bool UsesFollow(StrokeMotionMode mode) { return mode == StrokeMotionMode.Rope && HasFollow; }
+
+    // Wave and Jump rope: one loop each, baked like follow-through (see WaveRipple.cs).
+    Texture2D waveTex;
+    Vector3[] waveData;
+    WaveRipple.Movement waveMove;
+    float waveSpread;           // lag of the farthest point, in loops
+    float waveLightRange;
+    Texture2D jumpTex;
+    Vector3[] jumpData;
+    float jumpLightRange;
+    public float StrokeSize { get; private set; }       // corner to corner of the box around the drawn line, meters
+    static bool Travels(StrokeMotionMode mode) { return mode == StrokeMotionMode.Wave || mode == StrokeMotionMode.Jump; }
+    Vector3[] TravelData(StrokeMotionMode mode) { return mode == StrokeMotionMode.Jump ? jumpData : waveData; }
+    bool UsesWave(StrokeMotionMode mode) { return Travels(mode) && TravelData(mode) != null; }
+    bool UsesBake(StrokeMotionMode mode) { return UsesFollow(mode) || UsesWave(mode); }
+    Vector3[] BakeData(StrokeMotionMode mode) { return UsesWave(mode) ? TravelData(mode) : (UsesFollow(mode) ? followData : null); }
+    int BakeFrames(StrokeMotionMode mode) { return UsesWave(mode) ? WaveRipple.Frames : followFrames; }
     readonly List<Material> ownMaterials = new List<Material>();
 
     // ---------- style parameters ----------
@@ -126,26 +151,37 @@ public class GesturePlayback : MonoBehaviour
             case StrokeMotionMode.Lag: density = LagDelay; power = LagPower; break;
             case StrokeMotionMode.Rope: density = RopeDelay; power = 1f; break;
             default:
-                density = (FaithfulScale && StrokeLength > 0f) ? Mathf.Clamp(StrokeLength / Mathf.Max(WaveWavelength, 0.05f), 0.3f, 2f) : 1f;
-                // On a ring both sides of the join must play the same moment, so a whole number of copies has to fit.
-                if (IsClosed) density = Mathf.Max(1, Mathf.RoundToInt(density));
+                density = waveSpread;
                 power = 1f;
                 break;
         }
         envelope = EnvelopeFor(mode);
         amplitude = AmplitudeFor(mode);
+        if (mode == StrokeMotionMode.Jump) density = waveSpread;
     }
 
     public float AmplitudeFor(StrokeMotionMode mode)
     {
+        if (Travels(mode) && StrokeSize > 0f)
+        {
+            float hand = FaithfulScale ? Mathf.Clamp(MaxDeviation * ScaleGain, MinAmplitude, MaxAmplitude) : Amplitude;
+            if (mode == StrokeMotionMode.Jump)
+            {
+                float most = Mathf.Max(JumpReach * StrokeSize, 0.03f);
+                return most * (float)System.Math.Tanh(hand / most) * Amount;
+            }
+            float wanted = WaveShare * hand, limit = Mathf.Max(WaveReach * StrokeSize, 0.03f);
+            return wanted / Mathf.Pow(1f + Mathf.Pow(wanted / limit, 4f), 0.25f) * Amount;   // untouched until near the limit
+        }
         if (!FaithfulScale) return Amplitude * Amount;
         return Mathf.Clamp(MaxDeviation * ScaleGain, MinAmplitude, MaxAmplitude) * Amount;
     }
 
-    // 0 = ends at half strength, 1 = ends still, 2 = no envelope, 3/4 = rope anchored at start/end, 5 = rope on a loop.
+    // 0 = ends at three quarters strength, 1 = ends still, 2 = no envelope, 3/4 = rope anchored at start/end, 5 = rope on a loop.
     public int EnvelopeFor(StrokeMotionMode mode)
     {
         if (mode == StrokeMotionMode.Rope) return IsClosed ? 5 : (AnchorAtStart ? 3 : 4);
+        if (mode == StrokeMotionMode.Jump) return 1;                                // both ends still
         if (FaithfulScale && mode == StrokeMotionMode.Pulse) return 2;
         if (mode == StrokeMotionMode.Wave && IsClosed && !AnchoredEnds) return 2;   // a ring has no ends to damp
         return AnchoredEnds ? 1 : 0;
@@ -207,6 +243,11 @@ public class GesturePlayback : MonoBehaviour
             offsets[i] = transform.InverseTransformVector(worldOffsets[i] / maxDist);
         Offsets = offsets;
         MeasureHandSpeed();
+        var path = new Vector3[n];      // Wave repeats the hand path as it was
+        for (int i = 0; i < n; i++) path[i] = transform.InverseTransformVector((positions[i] - startPos) / maxDist);
+        float recorded = duration > 0.05f ? duration : 1f / DefaultSpeed;
+        waveMove = WaveRipple.Prepare(path, drift > WaveRipple.GlideGap, recorded);
+        waveData = null;      // baked in SetFollow, once the stroke's shape is known
 
         var filters = GetComponentsInChildren<MeshFilter>();
         ReadStrokeShape(filters);
@@ -271,6 +312,7 @@ public class GesturePlayback : MonoBehaviour
     {
         if (mode == StrokeMotionMode.Shake && HasShake) return 1f / Mathf.Max(ShakeDuration, 0.1f);
         if (UsesFollow(mode)) return 1f / Mathf.Max(followLoopSeconds, 0.05f);   // Settle makes the loop longer
+        if (Travels(mode) && waveData != null) return 1f / waveMove.seconds;      // forward, and the glide back
         return GestureSpeed;
     }
 
@@ -307,10 +349,42 @@ public class GesturePlayback : MonoBehaviour
             followTex.Apply();
             MeasureFollowSpeed();
         }
-        foreach (var r in GetComponentsInChildren<MeshRenderer>())
-            r.material.SetTexture("_FollowTex", followTex);
+        BakeWave();
         SetMotionBounds();
         SetMode(Mode);
+    }
+
+    void BakeWave()
+    {
+        if (waveTex != null) Destroy(waveTex);
+        if (jumpTex != null) Destroy(jumpTex);
+        waveTex = jumpTex = null;
+        waveData = jumpData = null;
+        if (waveMove == null || StrokeLength <= 0f) return;
+
+        float scale = AmplitudeFor(StrokeMotionMode.Wave);
+        waveSpread = WaveRipple.Spread(waveMove, scale, StrokeLength, IsClosed);
+        waveData = WaveRipple.Bake(waveMove, scale, waveSpread, IsClosed, AnchoredEnds);
+        waveLightRange = Mathf.Max(1.6f * scale * waveMove.fast, 0.001f);    // a soft glow where it moves fastest
+        waveTex = TravelTexture(waveData);
+
+        float swing = AmplitudeFor(StrokeMotionMode.Jump);
+        jumpData = WaveRipple.Bake(waveMove, swing, waveSpread, false, true);
+        jumpLightRange = Mathf.Max(1.6f * swing * waveMove.fast, 0.001f);
+        jumpTex = TravelTexture(jumpData);
+    }
+
+    static Texture2D TravelTexture(Vector3[] data)
+    {
+        var tex = new Texture2D(WaveRipple.Points, WaveRipple.Frames, TextureFormat.RGBAFloat, false);
+        tex.wrapMode = TextureWrapMode.Clamp;
+        tex.wrapModeV = TextureWrapMode.Repeat;
+        tex.filterMode = FilterMode.Bilinear;
+        var pixels = new Color[data.Length];
+        for (int i = 0; i < data.Length; i++) pixels[i] = new Color(data[i].x, data[i].y, data[i].z, 0f);
+        tex.SetPixels(pixels);
+        tex.Apply();
+        return tex;
     }
 
     // Call after the stroke was moved from oldPosition to newPosition and turned by 'turn'. The drawn motion is stored in
@@ -427,6 +501,13 @@ public class GesturePlayback : MonoBehaviour
     public float LightAt(StrokeMotionMode mode, float u, float timeOffset)
     {
         if (LightRange <= 0f || mode == StrokeMotionMode.Shake) return 0f;
+        if (UsesWave(mode))
+        {
+            var data = TravelData(mode);
+            float moved = (GesturePlaybackCPU.SampleFollow(data, WaveRipple.Frames, u, timeOffset)
+                         - GesturePlaybackCPU.SampleFollow(data, WaveRipple.Frames, u, timeOffset - LightStep)).magnitude / LightStep;
+            return Mathf.Clamp01(moved / (mode == StrokeMotionMode.Jump ? jumpLightRange : waveLightRange));
+        }
         if (UsesFollow(mode))
         {
             GesturePlaybackCPU.Timing(u, RopeDelay, 1f, EnvelopeFor(mode), GrabU, PinFar, out float unused, out float ua);
@@ -440,6 +521,42 @@ public class GesturePlayback : MonoBehaviour
             time = timeOffset - delay;
         }
         return Mathf.Clamp01((HandSpeedAt(time) - LightLow) / LightRange) * Mathf.Clamp01(strength);
+    }
+
+    // Where the hand was (world space) at the moment of the recording the stroke is showing now: for Wave its first
+    // point, for Rope its free end (which runs behind by the Rope delay and bounce lag), for Pulse the whole stroke.
+    public bool TryHandPoint(float phase, out Vector3 point)
+    {
+        point = Vector3.zero;
+        if (RawPositions == null || RawPositions.Count < 2 || Offsets == null) return false;
+        if (Travels(Mode) && waveMove != null)
+        {
+            float seconds = Mathf.Repeat(phase, 1f) * waveMove.seconds;
+            if (seconds <= waveMove.recorded || !WaveGlides) point = HandAt(seconds / waveMove.recorded);
+            else point = Vector3.Lerp(HandAt(1f), HandAt(0f), Mathf.SmoothStep(0f, 1f, (seconds - waveMove.recorded) / WaveRipple.GlideSeconds));
+            return true;
+        }
+        float cycle = 1f / Mathf.Max(GestureSpeed, 0.0001f);
+        float x = phase;
+        if (UsesFollow(Mode))
+        {
+            float t = Mathf.Repeat(phase * followLoopSeconds - (RopeDelay * cycle + Lag), followLoopSeconds);
+            x = t < cycle ? t / cycle : 0f;        // settling: the hand is back at the start
+        }
+        else if (Mode == StrokeMotionMode.Rope) x = phase - RopeDelay;
+        x = Mathf.Repeat(x, 1f);
+        if (PingPong) x = 1f - Mathf.Abs(2f * x - 1f);
+        point = HandAt(x);
+        return true;
+    }
+
+    // The recorded hand position at part x of the recording (0 to 1).
+    Vector3 HandAt(float x)
+    {
+        int last = RawPositions.Count - 1;
+        float p = Mathf.Clamp01(x) * last;
+        int i = Mathf.Min(Mathf.FloorToInt(p), last - 1);
+        return Vector3.Lerp(RawPositions[i], RawPositions[i + 1], p - i);
     }
 
     // Plays in step with another stroke, a given part of a loop behind it.
@@ -465,6 +582,10 @@ public class GesturePlayback : MonoBehaviour
             foreach (var d in shakeData) reach = Mathf.Max(reach, d.magnitude);
         if (HasFollow)
             foreach (var d in followData) reach = Mathf.Max(reach, d.magnitude);   // Swing can go past the hand
+        if (waveData != null)
+            foreach (var d in waveData) reach = Mathf.Max(reach, d.magnitude);
+        if (jumpData != null)
+            foreach (var d in jumpData) reach = Mathf.Max(reach, d.magnitude);
 
         reach *= 1f + Variation;
 
@@ -491,10 +612,14 @@ public class GesturePlayback : MonoBehaviour
         bool shake = Mode == StrokeMotionMode.Shake && HasShake;
         mat.SetFloat("_ShakeMode", (shake && !UseCpuBaseline) ? 1f : 0f);
         bool follow = UsesFollow(Mode);
-        mat.SetFloat("_FollowMode", (follow && !UseCpuBaseline) ? 1f : 0f);
+        bool wave = UsesWave(Mode);
+        mat.SetTexture("_FollowTex", wave ? (Mode == StrokeMotionMode.Jump ? jumpTex : waveTex) : followTex);
+        mat.SetFloat("_Variation", Travels(Mode) ? 0f : Variation);
+        mat.SetFloat("_FollowMode", ((follow || wave) && !UseCpuBaseline) ? 1f : 0f);
         mat.SetFloat("_Stretch", follow && followThin != null ? 1f : 0f);
-        mat.SetFloat("_LightLow", follow ? followLightLow : LightLow);
-        mat.SetFloat("_LightRange", follow ? followLightRange : LightRange);
+        mat.SetFloat("_LightLow", wave ? 0f : (follow ? followLightLow : LightLow));
+        float travelLight = Mode == StrokeMotionMode.Jump ? jumpLightRange : waveLightRange;
+        mat.SetFloat("_LightRange", wave ? (LightRange > 0f ? travelLight : 0f) : (follow ? followLightRange : LightRange));
         mat.SetFloat("_WaveDensity", density);
         mat.SetFloat("_DelayPower", power);
         mat.SetFloat("_EnvelopeMode", envelope);
@@ -548,8 +673,9 @@ public class GesturePlayback : MonoBehaviour
         rotation = Quaternion.identity;
         if (Paused || Offsets == null) return false;
         float t = PlaybackPhase;
-        float vary = 1f + Variation * Mathf.Sin(t * 6.2831853f * 0.37f + 1.3f);
-        t += Variation * 0.04f * Mathf.Sin(t * 6.2831853f * 0.23f);
+        float variation = Travels(Mode) ? 0f : Variation;
+        float vary = 1f + variation * Mathf.Sin(t * 6.2831853f * 0.37f + 1.3f);
+        t += variation * 0.04f * Mathf.Sin(t * 6.2831853f * 0.23f);
         if (Mode == StrokeMotionMode.Shake && HasShake)
         {
             displacement = GesturePlaybackCPU.SampleShake(shakeData, shakeFrames, u, t) * vary;
@@ -622,6 +748,12 @@ public class GesturePlayback : MonoBehaviour
         }
         for (int i = 0; i < centerlineU.Length; i++) centerlineU[i] = len > 0f ? centerlineU[i] / len : 0f;
         StrokeLength = len;
+        if (centerline.Length > 0)
+        {
+            var around = new Bounds(centerline[0], Vector3.zero);
+            foreach (var p in centerline) around.Encapsulate(p);
+            StrokeSize = around.size.magnitude;
+        }
         IsClosed = info != null ? info.closed : StrokeInfo.IsLoop(pts, len);
 
         Vector3 c = Vector3.zero;
@@ -731,7 +863,7 @@ public class GesturePlayback : MonoBehaviour
         {
             cpu.SetShape(density, power, envelope, amplitude, rigid);
             cpu.SetShake(mode == StrokeMotionMode.Shake && HasShake ? shakeData : null, shakeFrames);
-            cpu.SetFollow(UsesFollow(mode) ? followData : null, followFrames, followThin);
+            cpu.SetFollow(BakeData(mode), BakeFrames(mode), UsesFollow(mode) ? followThin : null);
         }
         ApplySpeed();
     }
@@ -761,11 +893,12 @@ public class GesturePlayback : MonoBehaviour
     {
         switch (mode)
         {
-            case StrokeMotionMode.Pulse: return "Pulse";
+            case StrokeMotionMode.Pulse: return "Turn";
             case StrokeMotionMode.Lag: return "Lag";
             case StrokeMotionMode.Rope: return "Rope";
+            case StrokeMotionMode.Jump: return "Jump rope";
             case StrokeMotionMode.Shake: return "Shake";
-            default: return "Wave";
+            default: return "Follow";
         }
     }
 
@@ -775,9 +908,10 @@ public class GesturePlayback : MonoBehaviour
         {
             case StrokeMotionMode.Pulse: return "Turns in place, held where your hand started.";
             case StrokeMotionMode.Lag: return "Like your hand, but the end of the stroke follows a moment later.";
-            case StrokeMotionMode.Rope: return "The white dot stays still. Your movement runs along from it.";
+            case StrokeMotionMode.Rope: return "The white end stays still. Your movement runs along it.";
+            case StrokeMotionMode.Jump: return "Both ends stay still. Your movement swings the middle.";
             case StrokeMotionMode.Shake: return "Your shake, played back: the part you held moves like your hand and the rest swings and settles.";
-            default: return "Your movement ripples along the stroke.";
+            default: return "The whole stroke follows your hand.";
         }
     }
 
@@ -821,6 +955,8 @@ public class GesturePlayback : MonoBehaviour
         if (rotTex != null) Destroy(rotTex);
         if (shakeTex != null) Destroy(shakeTex);
         if (followTex != null) Destroy(followTex);
+        if (waveTex != null) Destroy(waveTex);
+        if (jumpTex != null) Destroy(jumpTex);
         foreach (var m in ownMaterials)
             if (m != null) Destroy(m);
     }
@@ -832,8 +968,8 @@ public class GesturePlayback : MonoBehaviour
     {
         if (mode == StrokeMotionMode.Shake && HasShake)
             return GesturePlaybackCPU.SampleShake(shakeData, shakeFrames, u, timeOffset);
-        if (UsesFollow(mode))
-            return GesturePlaybackCPU.SampleFollow(followData, followFrames, u, timeOffset);
+        if (UsesBake(mode))
+            return GesturePlaybackCPU.SampleFollow(BakeData(mode), BakeFrames(mode), u, timeOffset);
         Parameters(mode, out float density, out float power, out int envelope, out float amplitude, out bool rigid);
         if (rigid)
         {
@@ -865,7 +1001,7 @@ public class GesturePlayback : MonoBehaviour
         }
         GesturePlaybackCPU.RingMotion(Offsets, u, timeOffset, density, power, envelope, amplitude, PingPong, GrabU, PinFar,
                                       StrokeLength, tangent, out Vector3 d, out Vector3 k, out float c,
-                                      UsesFollow(mode) ? followData : null, followFrames);
+                                      BakeData(mode), BakeFrames(mode));
         position = vertex - fromCenter + d + GesturePlaybackCPU.Tilt(fromCenter, k, c);
         deformedNormal = GesturePlaybackCPU.Tilt(normal, k, c);
         float e = StretchAt(mode, u, timeOffset);

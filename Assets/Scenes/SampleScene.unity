@@ -927,14 +927,12 @@ MonoBehaviour:
   paintMaterial: {fileID: 2100000, guid: 774912fcd3ae4bd4393e6fccede61af5, type: 2}
   brushColor: {r: 1, g: 0.5019608, b: 0, a: 1}
   brushWidth: 0.01
-  palette:
-  - {r: 1, g: 0.5, b: 0, a: 1}
-  - {r: 0, g: 0.85, b: 1, a: 1}
-  - {r: 1, g: 0.2, b: 0.7, a: 1}
-  - {r: 0.55, g: 1, b: 0.2, a: 1}
-  - {r: 1, g: 0.9, b: 0.1, a: 1}
-  - {r: 0.6, g: 0.4, b: 1, a: 1}
-  - {r: 1, g: 1, b: 1, a: 1}
+  colors:
+  - {r: 0.96, g: 0.7, b: 0.36, a: 1}
+  - {r: 0.94, g: 0.47, b: 0.42, a: 1}
+  - {r: 0.17, g: 0.77, b: 0.71, a: 1}
+  - {r: 0.47, g: 0.64, b: 0.95, a: 1}
+  - {r: 0.93, g: 0.94, b: 0.96, a: 1}
   minBrushWidth: 0.003
   maxBrushWidth: 0.03
   pressureEffect: 0.6
@@ -947,6 +945,8 @@ MonoBehaviour:
   artworkParent: {fileID: 1030462512}
   leftControllerVisual: {fileID: 1571370307}
   rightControllerVisual: {fileID: 1446396785}
+  glowShell: 1
+  pickRadius: 0.05
 --- !u!4 &587541796
 Transform:
   m_ObjectHideFlags: 0
@@ -986,7 +986,6 @@ MonoBehaviour:
   ropeAnchorAtStart: 1
   pulseTiltGain: 1
   pulseTwistGain: 1
-  waveWavelength: 0.5
   anchoredEnds: 0
   lighting: 1
   faithfulReplay: 1
@@ -994,10 +993,15 @@ MonoBehaviour:
   amplitude: 0.1
   loopVariation: 0.15
   loopShape: 0
-  shakeShapeKeep: 0.06
-  shakeShapeMemory: 0.03
-  shakeBendStiffness: 0.6
-  shakeDamping: 0.985
+  feelLag: 0.1
+  feelSwing: 0.6
+  feelSettle: 0
+  feelStretch: 0
+  travellingLight: 1
+  sameMovementLag: 0.5
+  showTrail: 1
+  trailColor: {r: 1, g: 1, b: 1, a: 1}
+  trailWidth: 0.003
   exportTakes: 0
   exportLabel: take
 --- !u!114 &678121947 stripped
@@ -1618,6 +1622,64 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::HandMenuState
   drawing: {fileID: 587541795}
   menuFollowObject: {fileID: 1456604039}
+--- !u!1 &1152928265
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1152928267}
+  - component: {fileID: 1152928266}
+  m_Layer: 0
+  m_Name: Benchmark
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &1152928266
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1152928265}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 5232be2d5f302ce45a7faf179080720c, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::BenchmarkRunner
+  strokeMaterial: {fileID: 2100000, guid: 774912fcd3ae4bd4393e6fccede61af5, type: 2}
+  strokeCounts: 0a000000190000003200000064000000c8000000
+  mode: 3
+  includeCpuBaseline: 1
+  likeTheApp: 1
+  warmupSeconds: 5
+  measureSeconds: 30
+  pointsPerStroke: 200
+  strokeLength: 0.3
+  halfWidth: 0.01
+  autoStart: 0
+  autoStartDelay: 5
+  distanceFromCamera: 2.5
+  budgetMs: 13.9
+--- !u!4 &1152928267
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1152928265}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &1169920385
 GameObject:
   m_ObjectHideFlags: 0
@@ -4169,3 +4231,4 @@ SceneRoots:
   - {fileID: 5339021968817259872}
   - {fileID: 587541796}
   - {fileID: 1030462512}
+  - {fileID: 1152928267}
