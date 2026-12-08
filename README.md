@@ -1,95 +1,150 @@
 # Living Strokes
-### Gesture-Driven Animation for Mixed Reality Drawing
 
-A VR drawing tool built for Meta Quest 3 where the strokes you draw come alive through your own body movement.
+**Draw a line in the air, show it how to move, and it keeps moving that way.**
 
----
+Living Strokes is a mixed reality drawing app for Meta Quest 3. You draw a stroke with the controller, then you hold the trigger and perform a movement, and the stroke repeats that movement as a loop. There is no timeline and there are no keyframes.
 
-## Overview
+![Draw a heart, perform a movement, and the heart repeats it](Media/draw_perform_loop.gif)
 
-Most VR drawing tools treat a stroke as final the moment you lift your hand. Living Strokes treats it as a starting point.
+**[Watch the 1 minute video](Media/living_strokes_showcase.mp4)** (with music)
 
-After drawing a stroke, you perform a physical gesture with your arm. That movement gets recorded, processed, and embedded into the drawing. From that point on, the stroke animates continuously — looping your gesture forever. Every stroke in the scene holds a different movement from a different moment, all alive at the same time.
+[How it works](#how-it-works) · [Four styles](#one-movement-four-styles) · [From v1 to now](#from-v1-to-now) · [Under the hood](#under-the-hood) · [Performance](#performance) · [Try it](#try-it) · [Controls](#controls)
 
-![First prototype](Media/first_prototype.gif)
+## How it works
 
----
+1. **Draw.** Hold the right trigger and move. Press harder for a thicker line.
+2. **Perform.** Hold the trigger again and move your hand the way the stroke should move. A white line shows your path.
+3. **Loop.** The stroke starts repeating it. Pick a style and a speed, or record again, and keep it when you like it.
 
-## Interaction Flow
+Then draw the next one. Every stroke keeps its own movement, so the drawing slowly fills with things you performed. You can also pick several strokes and perform once for all of them, and the movement travels through them like a wave.
 
-Instructions appear on a panel that floats a little to the left of your view, below eye level. It follows your head when you turn away.
+## One movement, four styles
 
-1. **Draw** — hold the right trigger and move. Press harder for a thicker line. Strokes are smoothed, round and tapered
-2. **Record your movement** — hold the trigger, move your hand the way the stroke should move, let go. Grip keeps it as a still drawing instead, B deletes it, A gives it the same movement as the last saved stroke (strokes farther away play it a little later). A white dot marks the end Rope keeps still. A thin line shows where your controller has been. The stroke stays still while you record (also when you record again), so you only see your own movement
-3. **Keep it** — the stroke already moves. All styles are shown side by side: thumbstick left or right picks one, up or down changes the speed, trigger keeps it, grip records again. With Rope, A opens its options: Bounce (off, soft, medium, strong) and which end stays still
+You perform first and choose the style after, so you can try one recording in four ways. These clips all come from the same recording. The grey line is the path of the hand and the teal dot retraces it.
 
-Styles:
-- **Rope** (default) — like a rope you shake: one end of the stroke stays still and your movement runs down to the free end, which moves as far as your hand did. On a closed loop the join stays still
-- **Turn** — the stroke stays in place and moves as one solid piece. It is held at the point nearest your hand when you started recording: that point follows your hand and the stroke swings and tilts around its own center. Twisting your wrist turns it
-- **Follow** — the whole stroke does what your hand did, at about three quarters of its size, with a short lag running along it
-- **Jump rope** — both ends stay still and your movement swings the middle
+| Rope | Turn | Follow | Jump rope |
+|:---:|:---:|:---:|:---:|
+| ![Rope](Media/styles/rope.gif) | ![Turn](Media/styles/turn.gif) | ![Follow](Media/styles/follow.gif) | ![Jump rope](Media/styles/jump_rope.gif) |
+| One end stays still and the movement runs down to the free end | The stroke turns around its center as one solid piece | The whole stroke follows the hand with a short lag | Both ends stay still and the middle swings |
 
-While you choose a style, a thin line shows the path your hand took and a teal dot retraces it in step with the stroke.
+## From v1 to now
 
-One loop lasts as long as your recording, and the stroke moves by the real distance your hand moved. A sweep (your hand ends far from where it started) plays forward and back instead of being cut. Each loop drifts slightly in size and timing so it does not look like a recording on repeat.
+This started as a weekly drawing assignment, then became my final project for a class, and I kept working on it after the class ended.
 
-![Recording a gesture](Media/animated_strokes.png)
+| First idea, April 2026 | v1, April to May 2026 | Now, December 2026 |
+|:---:|:---:|:---:|
+| ![Ribbons that change color and move up and down](Media/evolution/1_first_idea.gif) | ![v1: white ribbon strokes and a cyan recording trail](Media/evolution/2_v1.gif) | ![Now: smooth glowing tubes that follow the recorded movement](Media/evolution/3_now.gif) |
+| Strokes change color and move up and down by themselves. It made me ask what happens if the movement comes from the person who drew it | The movement comes from your hand for the first time. But every recording is scaled to the same size, so a small movement and a big one look alike | With Rope, shown here, the stroke keeps the path, size and timing of your movement, and you see your hand's path next to it |
 
----
+What changed since v1:
 
+| | v1 | Now |
+|---|---|---|
+| **Strokes** | Flat ribbons | Smooth round tubes, thicker when you press harder |
+| **Recording** | Countdown, then a fixed 3 seconds | Hold the trigger as long as you need, up to 8 seconds |
+| **Movement** | Every recording scaled to the same size | In Rope, the free end moves as far as your hand did (up to 60 cm) and at the same speed |
+| **Styles** | 2, chosen before recording | 4, chosen after recording while you watch them |
+| **Speed** | A second recorded gesture | Thumbstick |
+| **Editing** | Redo while making a stroke, or delete everything | Pick, group, move, copy, undo, change the motion later |
+| **Saving** | None | Save, open and autosave, with all the movements |
+| **Help** | Green floating text | A panel with the controls and an 8 step tutorial |
+
+<details>
+<summary><b>More pictures of the old versions</b></summary>
+
+| Drawing in v1 | Recording a movement in v1 |
+|:---:|:---:|
+| ![Drawing an orange ribbon in v1](Media/v1/drawing.png) | ![Recording a movement in v1, with a cyan trail](Media/v1/recording.png) |
+
+The original clip of the first idea: [first_prototype.gif](Media/v1/first_prototype.gif)
+
+</details>
+
+The v1 code is under the [`v1` tag](https://github.com/Ehtiram-Shukurov/living-strokes/tree/v1). It is there to read and compare. It doesn't run as it is, because the paint material and the scene setup were never uploaded. The [class report](FinalReport.pdf) also describes v1.
+
+## Under the hood
+
+- **Strokes** are tubes built along a smoothed line. Every vertex knows how far along the stroke it is.
+- **The recording** is the position and rotation of the controller, resampled to 120 evenly timed points. If your hand ends far from where it started, the loop plays forward and back or glides back, depending on the style. If it ends close, the small gap is removed so the loop joins.
+- **The motion is computed once** per recording and stored in small textures. A vertex shader reads them every frame, so the mesh is not updated on the CPU while it plays.
+- **Rope** delays the movement along the stroke and makes it grow toward the free end. An optional bounce comes from a damped spring that is also computed once.
+- **Each loop changes a little** in size and timing, so it doesn't look like a recording on repeat.
+
+Most of the app is in [`Assets/Scripts`](Assets/Scripts):
+
+| File | What it does |
+|---|---|
+| [`VRDrawing.cs`](Assets/Scripts/VRDrawing.cs) | Drawing, picking, moving, copying, undo |
+| [`GestureRecorder.cs`](Assets/Scripts/GestureRecorder.cs) | The steps after a stroke: record, choose a style, keep |
+| [`GesturePlayback.cs`](Assets/Scripts/GesturePlayback.cs) | Turns a recording into motion textures, one set per stroke |
+| [`LivingStroke_GPU.shader`](Assets/Scripts/LivingStroke_GPU.shader) | Moves, lights and glows the strokes |
+| [`FollowThrough.cs`](Assets/Scripts/FollowThrough.cs), [`WaveRipple.cs`](Assets/Scripts/WaveRipple.cs) | Bounce for Rope, lag for Follow and Jump rope |
+| [`StrokeMeshBuilder.cs`](Assets/Scripts/StrokeMeshBuilder.cs) | Builds the tubes |
+| [`SceneStore.cs`](Assets/Scripts/SceneStore.cs) | Saves and opens drawings |
+| [`GuidePanel.cs`](Assets/Scripts/GuidePanel.cs), [`AppGuide.cs`](Assets/Scripts/AppGuide.cs) | Panel, menu and tutorial |
+| [`BenchmarkRunner.cs`](Assets/Scripts/BenchmarkRunner.cs) | The frame rate test below |
+| [`GestureRecorderSelfTest.cs`](Assets/Scripts/GestureRecorderSelfTest.cs) | Runs the whole workflow with fake buttons and a fake hand, no headset needed |
+
+In the code, Turn is called `Pulse` and Follow is called `Wave`, which are their old names from v1.
+
+## Performance
+
+Average frames per second on a Quest 3 at 72 Hz, with Rope strokes, bounce and glow:
+
+| Moving strokes | Shader (the app) | Same motion on the CPU |
+|---:|---:|---:|
+| 10 | 72 | 72 |
+| 50 | 72 | 72, with uneven frames |
+| 100 | 72 | 54 |
+| 200 | 53 | 30 |
+
+This is one headset and one 30 second run for each number, with generated movements. The CPU version runs on one thread, so a multithreaded one could do better.
+
+## Try it
+
+You need a Meta Quest 3 with developer mode on, and Unity **6000.3.6f1** with Android Build Support.
+
+1. Clone the repo and open the folder in Unity. The first import takes a while.
+   ```
+   git clone https://github.com/Ehtiram-Shukurov/living-strokes.git
+   ```
+2. Open `Assets/Scenes/SampleScene.unity`.
+3. In **File > Build Profiles**, switch to Android, connect the headset and press **Build And Run**.
+4. On the headset the app is called **3DAnim**, under Unknown Sources. The first time, it offers a short tutorial.
 
 ## Controls
 
-The first time, a welcome card offers an 8 step tutorial. Right stick click shows the controls again.
+Almost everything is on the right controller, and the panel shows what each button does at every step. Click the right thumbstick for the menu.
 
-| Button (right) | While drawing | Strokes picked | After a stroke |
+<details>
+<summary><b>All controls</b></summary>
+
+| Right controller | While drawing | With strokes picked | After a stroke |
 |---|---|---|---|
-| Trigger | Draw (harder = thicker) | Done | Record (hold), keep |
-| Grip on a stroke | Squeeze: pick. Hold and move: drag | Add or remove | Keep still, record again |
-| A | | Animate / change motion | Same as last, Rope options |
+| Trigger | Draw (harder = thicker) | Done | Record (hold), then keep |
+| Grip | Squeeze on a stroke to pick it, hold and move to drag it | Add or remove a stroke | Keep it still, or record again |
+| A | | Animate or change the motion | Same movement as last time, or Rope options |
 | B | Undo | Delete | Delete |
-| Thumbstick | Color, size | | Style, speed |
+| Thumbstick | Color and size | | Style and speed |
 
-**Picking and groups.** The stroke you would grab lights up. Squeeze strokes to pick them, then press A and perform once: all of them get the movement, starting with the ones nearest where your hand began, so it travels through them like a wave. Strokes animated together stay a group: squeezing one picks all of it, and squeezing one again lets go of just that one.
+- **Groups.** Strokes animated together stay a group. Squeezing one picks all of them, and squeezing one again lets go of just that one.
+- **Copies.** Press A while dragging to leave a copy there, with its movement.
+- **Undo.** B also brings back moves, copies, deletions and motion changes, and the whole drawing after Delete All.
+- **Menu** (right thumbstick click or the left menu button). Moving light, glow and sounds, save, open, clear, tutorial, controls.
+- **Left hand.** X saves, Y twice opens the last save, and the thumbstick click hides the panel for pictures. Look at your left palm to switch the room on or off.
+- **Measuring.** Hold the left thumbstick click for 2 seconds to save every recorded movement to files. Click both thumbsticks to start the frame rate test.
 
-**Moving and copying.** Hold grip on a stroke and move to drag it (or everything picked, or its whole group). It turns with your hand and its movement turns with it. Press A while dragging to leave a copy there; copies farther away play a little later.
+</details>
 
-B undoes the last move, copy, deletion or motion change before it undoes strokes. After Delete All or a load, B brings the previous drawing back.
+## Limits
 
-Left hand menu (look at your left palm): passthrough toggle and delete all.
-Right thumbstick click (or the left menu button): the menu, with moving light, glow and sounds on or off, save, open, clear, tutorial and controls. While moving, parts of a stroke brighten when they play a fast part of your movement.
-Measuring: hold the left thumbstick click for 2 seconds to save every recorded movement to files; both stick clicks start the frame time benchmark.
-Left controller X saves the drawing (with all movements). Y twice loads the last save. The drawing is also autosaved when the app is paused or closed, and the next time you start the app that autosave counts as your last save.
-Left thumbstick click: photo mode, hides the instruction panel and the brush dot for screenshots and videos.
+- I haven't run a user study, so I can't say yet how easy or expressive it is for other people.
+- Except in Turn, movements larger than 60 cm are scaled down.
+- It records the controller, not your bare hands.
+- I have only tested it on a Quest 3.
 
----
+## Credits
 
-## Technical Approach
+Made by Ezra (Ehtiram) Shukurov. It began as the final project for CSCI 8605, 3D Drawing in Extended Reality, at the University of Minnesota.
 
-Strokes are built as round tubes along a smoothed, evenly spaced centerline, tapered at the ends, with width from trigger pressure. The gesture recording pipeline samples the right hand position and rotation, resamples it to evenly spaced points in time, strips out straight-line drift from the recorded path and normalizes the remaining deviation — leaving only the character of the movement. That shape gets baked into a one dimensional GPU motion texture at runtime. A custom HLSL vertex shader samples that texture every frame and displaces the stroke's mesh vertices, so the mesh is never touched by C# after the gesture is recorded. Rope delays the movement along the stroke, keeps one end still and grows the movement toward the free end. Follow and Jump rope scale the movement to the stroke, delay it by up to 0.3 s along it and bake one loop into a texture. Turn stores a rotation per sample in a second small texture and turns the whole stroke around its center in the shader.
-
-The interaction system is built as a coroutine-based state machine with a confirmation or choice at every step, giving users full control over what gets committed to the scene.
-
-Built on top of the CavePainting Lite codebase from UMN's IV/LAB.
-
-![Drawing a stroke](Media/gesture_recording.png)
-
----
-
-## Stack
-
-- Unity 6 (6000.3.6f1)
-- Meta Quest 3 with MR passthrough
-- XR Interaction Toolkit
-- Custom HLSL vertex shader
-- C# coroutine state machine
-
----
-
-## Documentation
-
-Full written report including project documentation, creative process, and reflections: [FinalReport.pdf](FinalReport.pdf)
-
----
-
-*CSCI 8605 — 3D Drawing in Extended Reality, University of Minnesota*
+It started from [CavePainting Lite](https://github.com/ivlab/CavePainting-Lite-Standalone) by the IV/LAB at the University of Minnesota. The project is built on Unity's Mixed Reality template, and `Assets/MRTemplateAssets` and `Assets/Samples` come from Unity.
