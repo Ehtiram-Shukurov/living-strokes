@@ -7,7 +7,7 @@ using System.Text;
 using UnityEngine;
 using UnityEngine.XR;
 
-// Performance test (E1). Spawns N animated strokes, waits for warm up, records frame time for a fixed time,
+// Performance test. Spawns N animated strokes, waits for warm up, records frame time for a fixed time,
 // then moves to the next condition, for each stroke count:
 //   GPU        the technique: motion and ring tilt in the vertex shader, travelling light off
 //   GPU_light  the same with the travelling light on

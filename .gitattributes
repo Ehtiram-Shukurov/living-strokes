@@ -1,2 +1,9 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Files that come from Unity, so GitHub's language bar counts only this project's code
+Assets/MRTemplateAssets/** linguist-vendored
+Assets/Samples/** linguist-vendored
+Assets/TextMesh[[:space:]]Pro/** linguist-vendored
+Assets/XR/** linguist-vendored
+Assets/XRI/** linguist-vendored

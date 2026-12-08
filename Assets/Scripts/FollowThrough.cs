@@ -1,7 +1,7 @@
 using UnityEngine;
 
-// Follow-through for Rope strokes, worked out once per take (Phase 1 of WOAH_PLAN.md).
-// Same model as research/analysis/follow_through.py:
+// Follow-through for Rope strokes, worked out once per take.
+// The model:
 //   Lag    extra seconds the free end trails behind (a pure delay that grows from the still end, nothing is smoothed)
 //   Swing  0 = off. Above 0 each point chases its delayed target through a damped spring and swings past it.
 //          The free end swings at TipHz; points nearer the still end are stiffer, so the still end stays put.
