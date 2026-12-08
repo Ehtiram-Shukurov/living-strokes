@@ -24,7 +24,7 @@ You perform first and choose the style after, so you can try one recording in fo
 
 | Rope | Turn | Follow | Jump rope |
 |:---:|:---:|:---:|:---:|
-| ![Rope](Media/styles/rope.gif) | ![Turn](Media/styles/turn.gif) | ![Follow](Media/styles/follow.gif) | ![Jump rope](Media/styles/jump_rope.gif) |
+| <img src="Media/styles/rope.gif" alt="Rope" width="160"> | <img src="Media/styles/turn.gif" alt="Turn" width="160"> | <img src="Media/styles/follow.gif" alt="Follow" width="160"> | <img src="Media/styles/jump_rope.gif" alt="Jump rope" width="160"> |
 | One end stays still and the movement runs down to the free end | The stroke turns around its center as one solid piece | The whole stroke follows the hand with a short lag | Both ends stay still and the middle swings |
 
 ## From v1 to now
@@ -33,7 +33,7 @@ This started as a weekly drawing assignment, then became my final project for a 
 
 | First idea, April 2026 | v1, April to May 2026 | Now, December 2026 |
 |:---:|:---:|:---:|
-| ![Ribbons that change color and move up and down](Media/evolution/1_first_idea.gif) | ![v1: white ribbon strokes and a cyan recording trail](Media/evolution/2_v1.gif) | ![Now: smooth glowing tubes that follow the recorded movement](Media/evolution/3_now.gif) |
+| <img src="Media/evolution/1_first_idea.gif" alt="Ribbons that change color and move up and down" width="240"> | <img src="Media/evolution/2_v1.gif" alt="v1: white ribbon strokes and a cyan recording trail" width="240"> | <img src="Media/evolution/3_now.gif" alt="Now: smooth glowing tubes that follow the recorded movement" width="240"> |
 | Strokes change color and move up and down by themselves. It made me ask what happens if the movement comes from the person who drew it | The movement comes from your hand for the first time. But every recording is scaled to the same size, so a small movement and a big one look alike | With Rope, shown here, the stroke keeps the path, size and timing of your movement, and you see your hand's path next to it |
 
 What changed since v1:
