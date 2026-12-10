@@ -6,7 +6,7 @@ Living Strokes is a mixed reality drawing app for Meta Quest 3. You draw a strok
 
 ![Draw a heart, perform a movement, and the heart repeats it](Media/draw_perform_loop.gif)
 
-**[Watch the 1 minute video](https://youtu.be/s8mK_PeMQ7c)** (with music)
+**[Watch the 1 minute video](https://youtu.be/s8mK_PeMQ7c)**
 
 [How it works](#how-it-works) · [Four styles](#one-movement-four-styles) · [From v1 to now](#from-v1-to-now) · [Under the hood](#under-the-hood) · [Performance](#performance) · [Try it](#try-it) · [Controls](#controls)
 
